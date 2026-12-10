@@ -3328,6 +3328,26 @@ function autoPlan(){
   const left = Object.keys(need).filter(sid => need[sid] > 0);
   UI.autoDraft = {days, left, made:new Date().toISOString()};
 }
+/* why a student did not make it into the draft */
+function autoWhy(sid){
+  const cfg = autoSettings(), p = activePlacement(sid) || {};
+  const pd = (p.days||[]);
+  if(!pd.length) return "no internship days on their placement";
+  if(!cfg.days.some(d => pd.includes(d))) return "on site "+pd.join("/")+" only";
+  if(!p.startTime || !p.endTime) return "no placement start/end time";
+  const dS = hm2m(cfg.dayStart), dE = hm2m(cfg.dayEnd), ws = hm2m(p.startTime), we = hm2m(p.endTime);
+  const drive = myDrive(p.schoolId, startPoints()[0].id).min, len = +cfg.visitMin || 30;
+  if(ws == null || we == null) return "placement times unreadable";
+  if(Math.max(ws, dS + drive) + len > Math.min(we, dE)) return "placement "+timeRange(p.startTime,p.endTime)+" doesn't fit your "+fmtTime(cfg.dayStart)+"–"+fmtTime(cfg.dayEnd)+" window";
+  if(p.endDate && p.endDate <= today()) return "placement ended "+fmtDate(p.endDate);
+  return "no open time, or too soon after their last visit";
+}
+function autoWhySummary(ids){
+  const cfg = autoSettings(), count = {};
+  ids.forEach(id => ((activePlacement(id)||{}).days||[]).forEach(d => count[d] = (count[d]||0) + 1));
+  const off = Object.keys(count).filter(d => !cfg.days.includes(d)).sort((a,b) => count[b]-count[a]);
+  return off.length ? `Most of these interns are on site ${off.map(d => d+" ("+count[d]+")").join(", ")} — check ${off.join(" and ")} under Days I can observe and rebuild.` : "";
+}
 function autoDraftVisitCount(){ return (UI.autoDraft ? UI.autoDraft.days : []).reduce((n,d) => n + d.visits.length, 0); }
 function autoDayTimes(day){
   const ts = day.visits.map(v => hm2m(v.time)).filter(x => x != null);
@@ -3370,8 +3390,12 @@ function autoBody(){
     .map(s => ({s, g:stuGroupId(s.id)})).sort((a,b) => grpName(a.g).localeCompare(grpName(b.g)) || a.s.last.localeCompare(b.s.last));
   return settingsCard + `
     <p class="hint" style="margin:0 0 10px">${dr.days.length} day${dr.days.length===1?"":"s"} · ${autoDraftVisitCount()} visit${autoDraftVisitCount()===1?"":"s"} in this draft.
-      ${dr.left.length?` Still need a visit after this plan (no open time, or too soon after their last visit): ${dr.left.map(id => esc(stuName(id))).join(", ")}.`:""}</p>
-    ${!dr.days.length?`<div class="empty"><b>No visits fit</b><p>Try more days, a longer time window, or more weeks.</p></div>`:""}
+      </p>
+    ${dr.left.length?`<div class="card" style="margin:0 0 12px;border-left:3px solid var(--gold)">
+      <b style="font-size:13px">${dr.left.length} student${dr.left.length===1?"":"s"} still need a visit after this plan</b>
+      ${autoWhySummary(dr.left)?`<div style="font-size:13px;margin:6px 0;color:var(--brick)">${esc(autoWhySummary(dr.left))}</div>`:""}
+      <div class="sm2" style="margin-top:6px;line-height:1.7">${dr.left.map(id => `<b>${esc(stuName(id))}</b> — ${esc(autoWhy(id))}`).join("<br>")}</div></div>`:""}
+    ${!dr.days.length?`<div class="empty"><b>No visits fit</b><p>See the reasons above — usually the interns' on-site days aren't checked, or placement times are missing.</p></div>`:""}
     ${dr.days.map((d,di) => { const booked = observations().filter(o => o.date === d.date && o.status === "Scheduled");
       const add = opts(d.date, d.visits.map(v => v.sid).concat(booked.map(o => o.studentId)));
       return `<div class="card" style="margin:0 0 10px;border-left:3px solid var(--plum)">
