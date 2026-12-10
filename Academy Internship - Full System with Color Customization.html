@@ -2256,7 +2256,7 @@ RENDER.schools = function(){
     <div class="fill"></div><button class="btn sm gh" onclick="UI.filters.schools=null;render()">Clear</button>
   </div>
   ${table("schools",
-    [{k:"n",label:"School"},{k:"l",label:"Level"},{k:"g",label:"Group"},{k:"c",label:"Main contact"},{k:"d",label:"Distance",num:true},
+    [{k:"n",label:"School"},{k:"l",label:"Level"},{k:"g",label:"Group"},{k:"c",label:"Main contact"},{k:"d",label:"Intern travel",num:true},
      {k:"t",label:"Teachers",num:true},{k:"f",label:"Filled",num:true},{k:"o",label:"Open seats",num:true},{k:"a",label:"Status"}],
     list.map(s => {
       const tt = teachers().filter(t => t.schoolId === s.id).length;
@@ -2294,7 +2294,8 @@ function openSchool(id){
             <dt>Main contact</dt><dd>${esc(s.contactName)}<div class="sm2"><a href="mailto:${attr(s.contactEmail)}">${esc(s.contactEmail)}</a></div></dd>
             <dt>Phone</dt><dd>${esc(s.phone||"—")}</dd>
             <dt>Administrators</dt><dd>${(s.admins||[]).map(a => `${esc(a.name)} <span class="sm2">${esc(a.role||"")} · ${esc(a.email)}</span>`).join("<br>")||"—"}</dd>
-            <dt>Travel</dt><dd>${s.distanceMiles} miles · about ${s.driveMinutes} minutes</dd>
+            <dt>Intern travel</dt><dd>${s.distanceMiles} miles · about ${s.driveMinutes} minutes from their high school</dd>
+            <dt>Your drive</dt><dd>${startPoints().map(x => { const d = myDrive(id, x.id); return d.est ? "" : esc(x.name)+": "+d.min+" min"; }).filter(Boolean).join(" · ") || "—"}</dd>
             <dt>Group</dt><dd>${schGroupId(id) ? esc(grpName(schGroupId(id)))+` <span class="sm2">· with ${groupSchools(schGroupId(id)).filter(x=>x.id!==id).map(x=>esc(x.name)).join(", ")||"no other schools"}</span>` : "—"}</dd>
             <dt>Placements offered</dt><dd>${s.capacity}</dd>
           </dl>
@@ -2362,8 +2363,14 @@ function editSchool(id){
         [{v:"yes",l:"Yes — accepting interns"},{v:"no",l:"No — paused"}], s.active?"yes":"no")}</select></div>
       <div><label class="f">Group (for planning visits)</label><select class="in" id="f_grp">${selectOpts(groupOptions(), schGroupId(id)||"", "No group")}</select>
         ${schoolGroups().length?"":`<div class="hint">Create groups in Settings → School groups.</div>`}</div>
-      <div><label class="f">Distance (miles)</label><input class="in" id="f_mi" type="number" step="0.1" value="${s.distanceMiles}"></div>
-      <div><label class="f">Drive time (minutes)</label><input class="in" id="f_dm" type="number" value="${s.driveMinutes}"></div>
+      <div><label class="f">Interns' distance from their high school (miles)</label><input class="in" id="f_mi" type="number" step="0.1" value="${s.distanceMiles}"></div>
+      <div><label class="f">Interns' travel time from their high school (minutes)</label><input class="in" id="f_dm" type="number" value="${s.driveMinutes}">
+        <div class="hint">Used for transportation checks and family emails.</div></div>
+      <fieldset class="fieldset full"><legend>Your drive time to this school, for planning observations (minutes)</legend>
+        <div class="fgrid">${startPoints().map(x => `<div><label class="f">From ${esc(x.name)}</label>
+          <input class="in f_my" data-sp="${x.id}" type="number" min="0" placeholder="not set" value="${attr(((s.myDrive||{})[x.id] ?? ""))}"></div>`).join("")}</div>
+        <div class="hint">Add or rename starting points under Observations → Auto-schedule → Planning settings. Left blank, the interns' travel time above is used.</div>
+      </fieldset>
       <fieldset class="fieldset full"><legend>Administrators</legend>
         ${adminRows.map((a,i) => `<div class="fgrid" style="margin-bottom:8px">
           <input class="in" id="ad_n${i}" placeholder="Name" value="${attr(a.name)}">
@@ -2386,7 +2393,8 @@ function editSchool(id){
       const rec = {name, level:val("f_level"), address:val("f_addr"), contactName:val("f_cn"),
         contactEmail:val("f_ce"), phone:val("f_ph"), active: val("f_act")==="yes",
         distanceMiles:+val("f_mi")||0, driveMinutes:+val("f_dm")||0, capacity:+val("f_cap")||0,
-        admins, notes:val("f_notes"), groupId:val("f_grp")};
+        admins, notes:val("f_notes"), groupId:val("f_grp"),
+        myDrive: Object.fromEntries([...document.querySelectorAll(".f_my")].filter(i => i.value.trim() !== "").map(i => [i.dataset.sp, +i.value]))};
       if(id) Object.assign(sch(id), rec);
       else DB.schools.push(Object.assign({id:uid("sch"), programId:P()}, rec));
       saveDB(); closeAllModals(); render(); toast(id?"School updated.":"School added.");
@@ -3074,6 +3082,7 @@ RENDER.obs = function(){
       ${observations().filter(o=>o.status==="Completed").length} complete ·
       ${observations().filter(o=>o.status==="Scheduled"&&o.date>=today()).length} on the calendar.</p></div>
     <div class="sp"><button class="btn" onclick="exportCSV('observations')">Export CSV</button>
+      <button class="btn" onclick="openAutoSchedule()">Auto-schedule</button>
       <button class="btn pri" onclick="editObs()">Schedule an observation</button></div>
   </div>
   ${need.length?`<div class="card" style="border-left:3px solid var(--plum)">
@@ -3166,6 +3175,7 @@ function obsPlanView(modeSeg){
   <div class="phead">
     <div><h1>Observations</h1><p>Plan visits by area — schools grouped so you can see more than one intern per trip.</p></div>
     <div class="sp"><button class="btn" onclick="editGroup()">Add a group</button>
+      <button class="btn" onclick="openAutoSchedule()">Auto-schedule</button>
       <button class="btn pri" onclick="editObs()">Schedule an observation</button></div>
   </div>
   <div class="toolbar"><span class="sm2">${schoolGroups().length} group${schoolGroups().length===1?"":"s"} · manage them here or in Settings → School groups</span>
@@ -3211,6 +3221,260 @@ function planGroupDay(groupId, date){
         toast(picks.length+" observation"+(picks.length===1?"":"s")+" scheduled for "+fmtDate(d)+".");
       };
     }});
+}
+/* ------------------------------------------- auto-schedule (draft, then edit) */
+const hm2m = t => { const m = /^(\d{1,2}):(\d{2})/.exec(t||""); return m ? (+m[1])*60 + (+m[2]) : null; };
+const m2hm = n => String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0");
+function autoSettings(){
+  DB.settings.autoPlan = Object.assign({days:["Mon","Tue","Wed","Fri"], dayStart:"08:00", dayEnd:"15:00",
+    visitMin:30, betweenMin:10, weeks:4, gapDays:21, groups:[], startByDay:{}}, DB.settings.autoPlan||{});
+  DB.settings.autoPlan.startByDay = DB.settings.autoPlan.startByDay || {};
+  startPoints();
+  return DB.settings.autoPlan;
+}
+/* places you start an observation day from (office, a high school…); each school stores your drive from each */
+function startPoints(){
+  if(!DB.settings.startPoints || !DB.settings.startPoints.length) DB.settings.startPoints = [{id:"sp_main", name:"My office"}];
+  return DB.settings.startPoints;
+}
+const startName = id => (startPoints().find(x => x.id === id) || startPoints()[0]).name;
+function dayStartPoint(date){
+  const cfg = DB.settings.autoPlan || {}; const id = (cfg.startByDay||{})[dayAbbr(date)];
+  return startPoints().some(x => x.id === id) ? id : startPoints()[0].id;
+}
+/* your drive from a starting point to a school; falls back to the intern travel time when not filled in */
+function myDrive(schoolId, spId){
+  const s = sch(schoolId) || {}; const v = (s.myDrive||{})[spId];
+  if(v === undefined || v === null || v === "") return {min:+s.driveMinutes||0, est:true};
+  return {min:+v||0, est:false};
+}
+/* the placement window (start/end) for a student on a date */
+function placementWindow(studentId, date){
+  const ss = sessions().find(s => s.studentId === studentId && s.date === date && !["Absent","Excused","Cancelled"].includes(s.status));
+  const p = activePlacement(studentId) || {};
+  return {start: (ss && ss.schedStart) || p.startTime || "", end: (ss && ss.schedEnd) || p.endTime || ""};
+}
+/* fit visits into one day: fixed = already-booked obs, cands = students to try. Returns [{sid,time,fixed}] */
+function packDay(date, fixed, cands, cfg){
+  const dayS = hm2m(cfg.dayStart), dayE = hm2m(cfg.dayEnd), len = +cfg.visitMin || 30, gap = +cfg.betweenMin || 0;
+  const busy = fixed.map(f => ({s:hm2m(f.time), e:hm2m(f.time)+len, sch:(activePlacement(f.sid)||{}).schoolId}))
+    .filter(b => b.s != null).sort((a,b) => a.s-b.s);
+  const out = [];
+  const list = cands.map(sid => { const w = placementWindow(sid, date); const p = activePlacement(sid);
+      return {sid, ws:hm2m(w.start), we:hm2m(w.end), sch:p.schoolId, drive:myDrive(p.schoolId, dayStartPoint(date)).min,
+        pri: obsOverdue(sid) ? 0 : 1}; })
+    .filter(c => c.ws != null && c.we != null)
+    .sort((a,b) => a.pri-b.pri || a.ws-b.ws);
+  /* priority pass: try each candidate in priority order, insert at the earliest gap that respects travel */
+  list.forEach(c => {
+    const slots = busy.slice().sort((a,b) => a.s-b.s);
+    const travel = (from, toSch) => from ? (from.sch === toSch ? 0 : gap) : null;
+    for(let i=0;i<=slots.length;i++){
+      const prev = slots[i-1] || null, next = slots[i] || null;
+      let start = prev ? prev.e + travel(prev, c.sch) : Math.max(dayS + c.drive, dayS);
+      start = Math.max(start, c.ws, dayS);
+      const end = start + len;
+      if(end > c.we || end > dayE) continue;
+      if(next && end + (next.sch === c.sch ? 0 : gap) > next.s) continue;
+      const rec = {s:start, e:end, sch:c.sch, sid:c.sid};
+      busy.push(rec); out.push({sid:c.sid, time:m2hm(start)});
+      return;
+    }
+  });
+  return out;
+}
+function autoPlan(){
+  const cfg = autoSettings();
+  const groupsOn = cfg.groups.length ? cfg.groups.filter(g => grp(g)) : schoolGroups().map(g => g.id);
+  const need = {};   // sid -> visits still to book
+  students().forEach(s => { if(obsStillToBook(s.id) && groupsOn.includes(stuGroupId(s.id))){
+    const booked = studentObs(s.id).filter(o => o.status === "Scheduled" && o.date >= today()).length;
+    need[s.id] = DB.settings.requiredObs - obsDone(s.id) - booked; } });
+  const lastVisit = sid => { const o = studentObs(sid).filter(x => x.status !== "Missed").map(x => x.date).sort(); return o[o.length-1] || ""; };
+  const planned = {};   // sid -> [dates]
+  const days = [];
+  const dates = [];
+  for(let i=1;i<=cfg.weeks*7;i++){
+    const date = addDays(today(), i);
+    if(!cfg.days.includes(dayAbbr(date))) continue;
+    if(events().some(e => e.date === date && ["holiday","noschool"].includes(e.type))) continue;
+    dates.push({date, idx:i});
+  }
+  /* repeatedly take the fullest (day, group) still open, so days are dense rather than first-come */
+  const tryDay = ({date, idx}) => {
+    const existing = observations().filter(o => o.date === date && o.status === "Scheduled");
+    const fixedGroup = existing.length ? stuGroupId(existing[0].studentId) : "";
+    let best = null;
+    (fixedGroup ? [fixedGroup] : groupsOn).forEach(gid => {
+      const cands = Object.keys(need).filter(sid => need[sid] > 0 && stuGroupId(sid) === gid && atPlacementOn(sid, date)
+        && !existing.some(o => o.studentId === sid)
+        && [lastVisit(sid)].concat(planned[sid]||[]).every(d => !d || Math.abs(daysBetween(d, date)) >= cfg.gapDays));
+      if(!cands.length) return;
+      const visits = packDay(date, existing.map(o => ({sid:o.studentId, time:o.time})), cands, cfg);
+      const score = visits.length*10 + visits.filter(v => obsOverdue(v.sid)).length*3 - idx*0.25;
+      if(visits.length && (!best || score > best.score)) best = {date, gid, visits, score};
+    });
+    return best;
+  };
+  while(dates.length && Object.values(need).some(n => n > 0)){
+    let top = null, at = -1;
+    dates.forEach((d,i) => { const r = tryDay(d); if(r && (!top || r.score > top.score)){ top = r; at = i; } });
+    if(!top) break;
+    dates.splice(at,1);
+    top.visits.forEach(v => { need[v.sid]--; (planned[v.sid] = planned[v.sid]||[]).push(top.date); });
+    days.push({date:top.date, groupId:top.gid, visits:top.visits.map(v => ({sid:v.sid, time:v.time}))});
+  }
+  days.sort((a,b) => a.date < b.date ? -1 : 1);
+  const left = Object.keys(need).filter(sid => need[sid] > 0);
+  UI.autoDraft = {days, left, made:new Date().toISOString()};
+}
+function autoDraftVisitCount(){ return (UI.autoDraft ? UI.autoDraft.days : []).reduce((n,d) => n + d.visits.length, 0); }
+function autoDayTimes(day){
+  const ts = day.visits.map(v => hm2m(v.time)).filter(x => x != null);
+  if(!ts.length) return "";
+  const len = +autoSettings().visitMin || 30;
+  return fmtTime(m2hm(Math.min(...ts)))+"–"+fmtTime(m2hm(Math.max(...ts)+len));
+}
+function autoBody(){
+  const cfg = autoSettings(), dr = UI.autoDraft;
+  const sp = startPoints();
+  const dayBox = d => `<div style="display:flex;align-items:center;gap:8px;margin:3px 0">
+    <label style="font-size:13px;width:60px;white-space:nowrap"><input type="checkbox" class="ap_day" value="${d}" ${cfg.days.includes(d)?"checked":""}> ${d}</label>
+    <span class="sm2">starting from</span>
+    <select class="in ap_sp" data-day="${d}" style="max-width:240px">${selectOpts(sp.map(x => ({v:x.id,l:x.name})), (cfg.startByDay||{})[d] && sp.some(x=>x.id===cfg.startByDay[d]) ? cfg.startByDay[d] : sp[0].id)}</select></div>`;
+  const spRows = sp.map((x,i) => `<div style="display:flex;gap:6px;margin:3px 0">
+      <input class="in ap_spn" data-id="${x.id}" value="${attr(x.name)}" style="max-width:280px">
+      ${sp.length>1?`<button class="btn sm gh" onclick="autoRemoveStart('${x.id}')">Remove</button>`:""}</div>`).join("");
+  const missing = schools().filter(x => x.active).map(x => x.id);
+  const noDrive = sp.map(x => ({x, n:missing.filter(id => myDrive(id, x.id).est).length})).filter(r => r.n);
+  const grpBox = g => `<label style="font-size:13px;margin-right:10px;white-space:nowrap"><input type="checkbox" class="ap_grp" value="${g.id}" ${!cfg.groups.length||cfg.groups.includes(g.id)?"checked":""}> ${esc(g.name)}</label>`;
+  const settingsCard = `<details class="card" style="margin:0 0 12px" ${dr?"":"open"}><summary style="cursor:pointer;font-weight:600">Planning settings</summary>
+    <div class="fgrid" style="margin-top:10px">
+      <div class="full"><label class="f">Days I can observe</label>${["Mon","Tue","Wed","Thu","Fri"].map(dayBox).join("")}</div>
+      <div class="full"><label class="f">My starting points</label>${spRows}
+        <button class="btn sm" onclick="autoAddStart()">Add a starting point</button>
+        <div class="hint">For example your office, Edgewood High or Harford Tech. Enter your drive time from each one on each school's Edit school page.</div>
+        ${noDrive.length?`<div class="hint" style="color:var(--brick)">${noDrive.map(r => esc(r.x.name)+": "+r.n+" school"+(r.n===1?"":"s")+" missing your drive time").join(" · ")} — the intern travel time is used for those until you fill it in.</div>`:""}</div>
+      <div class="full"><label class="f">Groups to plan</label>${schoolGroups().map(grpBox).join("")}</div>
+      <div><label class="f">I leave at</label><input class="in" type="time" id="ap_ds" value="${attr(cfg.dayStart)}"></div>
+      <div><label class="f">Done by</label><input class="in" type="time" id="ap_de" value="${attr(cfg.dayEnd)}"></div>
+      <div><label class="f">Length of each visit (minutes)</label><input class="in" type="number" min="10" id="ap_len" value="${cfg.visitMin}"></div>
+      <div><label class="f">Travel between schools in a group (minutes)</label><input class="in" type="number" min="0" id="ap_btw" value="${cfg.betweenMin}"></div>
+      <div><label class="f">Plan ahead (weeks)</label><input class="in" type="number" min="1" max="16" id="ap_wk" value="${cfg.weeks}"></div>
+      <div><label class="f">Days between a student's visits</label><input class="in" type="number" min="0" id="ap_gap" value="${cfg.gapDays}"></div>
+    </div>
+    <p class="hint">The first visit of the day allows your drive time from that day's starting point to the school (set on each school's Edit school page). Visits are fit inside each intern's placement hours, and days that already have observations booked keep them.</p>
+  </details>`;
+  if(!dr) return settingsCard + `<div class="empty" style="padding:18px"><b>Ready to build a draft</b><p>Nothing is booked until you review the draft and save it.</p></div>`;
+  const opts = (date, sids) => students().filter(s => needsObs(s.id) && !sids.includes(s.id) && atPlacementOn(s.id, date))
+    .map(s => ({s, g:stuGroupId(s.id)})).sort((a,b) => grpName(a.g).localeCompare(grpName(b.g)) || a.s.last.localeCompare(b.s.last));
+  return settingsCard + `
+    <p class="hint" style="margin:0 0 10px">${dr.days.length} day${dr.days.length===1?"":"s"} · ${autoDraftVisitCount()} visit${autoDraftVisitCount()===1?"":"s"} in this draft.
+      ${dr.left.length?` Still need a visit after this plan (no open time, or too soon after their last visit): ${dr.left.map(id => esc(stuName(id))).join(", ")}.`:""}</p>
+    ${!dr.days.length?`<div class="empty"><b>No visits fit</b><p>Try more days, a longer time window, or more weeks.</p></div>`:""}
+    ${dr.days.map((d,di) => { const booked = observations().filter(o => o.date === d.date && o.status === "Scheduled");
+      const add = opts(d.date, d.visits.map(v => v.sid).concat(booked.map(o => o.studentId)));
+      return `<div class="card" style="margin:0 0 10px;border-left:3px solid var(--plum)">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <b>${dayAbbr(d.date)} ${fmtDate(d.date)}</b>
+        <span class="tag t-accent">${esc(grpName(d.groupId)||"Mixed")}</span>
+        <span class="sm2">${d.visits.length} visit${d.visits.length===1?"":"s"}${autoDayTimes(d)?" · "+autoDayTimes(d):""} · from ${esc(startName(dayStartPoint(d.date)))}</span>
+        <div class="fill" style="flex:1"></div>
+        <label class="sm2">Move day to <input class="in" type="date" value="${d.date}" style="width:150px;display:inline-block" onchange="autoMoveDay(${di},this.value)"></label>
+        <button class="btn sm gh" onclick="autoRemoveDay(${di})">Remove day</button>
+      </div>
+      ${booked.length?`<div class="sm2" style="margin-top:6px">Already booked: ${booked.map(o => esc(fmtTime(o.time)+" "+stuName(o.studentId))).join(" · ")}</div>`:""}
+      <div class="list" style="margin-top:8px">${d.visits.slice().map((v,vi) => ({v,vi})).sort((a,b) => String(a.v.time).localeCompare(String(b.v.time))).map(({v,vi}) => {
+        const p = activePlacement(v.sid)||{}; const w = placementWindow(v.sid, d.date);
+        const at = atPlacementOn(v.sid, d.date);
+        const t = hm2m(v.time), outside = !at || t == null || t < hm2m(w.start) || t + (+autoSettings().visitMin||30) > hm2m(w.end);
+        const other = stuGroupId(v.sid) !== d.groupId;
+        return `<div class="row">
+          <input class="in" type="time" value="${attr(v.time)}" style="width:135px" onchange="autoSetTime(${di},${vi},this.value)">
+          <div class="gr"><div class="ttl">${esc(stuName(v.sid))}${obsOverdue(v.sid)?` <span class="tag t-plum">overdue</span>`:""}${other?` <span class="tag t-gold">${esc(grpName(stuGroupId(v.sid))||"no group")}</span>`:""}${outside?` <span class="tag t-brick">${at?"outside placement hours":"not at placement this day"}</span>`:""}</div>
+            <div class="mt">${esc(schName(p.schoolId))} · ${esc(tchName(p.teacherId))} · placement ${esc(timeRange(w.start,w.end))}</div></div>
+          <button class="btn sm gh" onclick="autoRemoveVisit(${di},${vi})">Remove</button></div>`; }).join("")}</div>
+      <div style="margin-top:8px;display:flex;gap:8px;align-items:center">
+        <select class="in" id="ap_add${di}" style="max-width:420px">${selectOpts(add.map(x => ({v:x.s.id,
+          l:(grpName(x.g)||"No group")+" — "+x.s.first+" "+x.s.last+" · "+schName((activePlacement(x.s.id)||{}).schoolId)+(obsStillToBook(x.s.id)?"":" (already booked)")})), "", add.length?"Add a student at placement this day…":"No one else is at placement this day")}</select>
+        <button class="btn sm" onclick="autoAddVisit(${di})" ${add.length?"":"disabled"}>Add</button>
+      </div></div>`; }).join("")}`;
+}
+function autoRead(){
+  const cfg = autoSettings();
+  const ds = [...document.querySelectorAll(".ap_day")]; if(!ds.length) return;
+  cfg.days = ds.filter(c => c.checked).map(c => c.value);
+  document.querySelectorAll(".ap_sp").forEach(sel => cfg.startByDay[sel.dataset.day] = sel.value);
+  document.querySelectorAll(".ap_spn").forEach(inp => { const x = startPoints().find(y => y.id === inp.dataset.id);
+    if(x && inp.value.trim()) x.name = inp.value.trim(); });
+  const gs = [...document.querySelectorAll(".ap_grp")].filter(c => c.checked).map(c => c.value);
+  cfg.groups = gs.length === schoolGroups().length ? [] : gs;
+  cfg.dayStart = val("ap_ds") || "08:00"; cfg.dayEnd = val("ap_de") || "15:00";
+  cfg.visitMin = Math.max(10, +val("ap_len") || 30); cfg.betweenMin = Math.max(0, +val("ap_btw") || 0);
+  cfg.weeks = Math.min(16, Math.max(1, +val("ap_wk") || 4)); cfg.gapDays = Math.max(0, +val("ap_gap") || 0);
+}
+function autoRedraw(){ autoRead(); const b = document.getElementById("ap_body"); if(b) b.innerHTML = autoBody(); autoFoot(); }
+function autoFoot(){ const n = autoDraftVisitCount(); const b = document.getElementById("apSave");
+  if(b){ b.disabled = !n; b.textContent = n ? "Save "+n+" observation"+(n===1?"":"s") : "Save"; } }
+function autoBuild(){
+  const gBoxes = [...document.querySelectorAll(".ap_grp")];
+  if(gBoxes.length && !gBoxes.some(c => c.checked)) return toast("Check at least one group.", true);
+  autoRead();
+  const cfg = autoSettings();
+  if(!cfg.days.length) return toast("Check at least one day you can observe.", true);
+  saveDB(true); autoPlan(); autoRedraw();
+  const n = autoDraftVisitCount();
+  toast(n ? "Draft ready: "+n+" visit"+(n===1?"":"s")+". Review, edit, then save." : "No visits fit with these settings.", !n);
+}
+function autoAddStart(){ autoRead(); startPoints().push({id:uid("sp"), name:"New starting point"}); saveDB(true); autoRedraw(); }
+function autoRemoveStart(id){ autoRead();
+  DB.settings.startPoints = startPoints().filter(x => x.id !== id);
+  Object.keys(autoSettings().startByDay).forEach(d => { if(autoSettings().startByDay[d] === id) delete autoSettings().startByDay[d]; });
+  schools().forEach(x => { if(x.myDrive) delete x.myDrive[id]; });
+  saveDB(true); autoRedraw(); }
+function autoSetTime(di,vi,t){ UI.autoDraft.days[di].visits[vi].time = t; autoRedraw(); }
+function autoRemoveVisit(di,vi){ const d = UI.autoDraft.days[di]; const sid = d.visits[vi].sid; d.visits.splice(vi,1);
+  if(!UI.autoDraft.left.includes(sid) && obsStillToBook(sid)) UI.autoDraft.left.push(sid);
+  if(!d.visits.length) UI.autoDraft.days.splice(di,1); autoRedraw(); }
+function autoRemoveDay(di){ UI.autoDraft.days[di].visits.forEach(v => { if(!UI.autoDraft.left.includes(v.sid)) UI.autoDraft.left.push(v.sid); });
+  UI.autoDraft.days.splice(di,1); autoRedraw(); }
+function autoMoveDay(di, date){
+  if(!date) return; const d = UI.autoDraft.days[di]; d.date = date;
+  const missing = d.visits.filter(v => !atPlacementOn(v.sid, date)).length;
+  UI.autoDraft.days.sort((a,b) => a.date < b.date ? -1 : 1); autoRedraw();
+  if(missing) toast(missing+" of these interns "+(missing===1?"is":"are")+" not at placement on "+fmtDate(date)+" — they're flagged in red.", true);
+}
+function autoAddVisit(di){
+  const sid = val("ap_add"+di); if(!sid) return;
+  const d = UI.autoDraft.days[di];
+  const booked = observations().filter(o => o.date === d.date && o.status === "Scheduled").map(o => ({sid:o.studentId, time:o.time}));
+  const fit = packDay(d.date, booked.concat(d.visits), [sid], autoSettings());
+  d.visits.push({sid, time: fit.length ? fit[0].time : placementWindow(sid, d.date).start || autoSettings().dayStart});
+  UI.autoDraft.left = UI.autoDraft.left.filter(x => x !== sid);
+  autoRedraw();
+  if(!fit.length) toast("No open gap for "+stuName(sid)+" — set the time by hand.", true);
+}
+function autoSave(){
+  const dr = UI.autoDraft; if(!dr) return;
+  let n = 0;
+  dr.days.forEach(d => d.visits.forEach(v => {
+    if(observations().some(o => o.studentId === v.sid && o.date === d.date && o.status === "Scheduled")) return;
+    DB.observations.push({id:uid("obs"), programId:P(), studentId:v.sid, placementId:(activePlacement(v.sid)||{}).id||null,
+      date:d.date, time:v.time, status:"Scheduled", notes:"", strengths:"", growth:"", followUp:false, rubric:{}}); n++; }));
+  autoRead(); UI.autoDraft = null; saveDB(); closeAllModals(); render();
+  toast(n+" observation"+(n===1?"":"s")+" added to the calendar.");
+}
+function openAutoSchedule(){
+  if(!schoolGroups().length){ toast("Create school groups first — Settings → School groups.", true); return; }
+  autoSettings();
+  openModal({title:"Auto-schedule observations", wide:true,
+    headExtra: UI.autoDraft ? `<span class="tag t-gold">draft — not saved</span>` : "",
+    body:`<div id="ap_body">${autoBody()}</div>`,
+    foot:`${UI.autoDraft?`<button class="btn gh" onclick="UI.autoDraft=null;closeModal();openAutoSchedule()">Discard draft</button>`:""}
+          <div class="fill"></div><button class="btn" onclick="closeModal()">Close</button>
+          <button class="btn" onclick="autoBuild()">${UI.autoDraft?"Rebuild draft":"Build draft"}</button>
+          <button class="btn pri" id="apSave" onclick="autoSave()">Save</button>`,
+    after(){ autoFoot(); }});
 }
 function editObs(id, studentId){
   const o = id ? observations().find(x => x.id === id) : null;
