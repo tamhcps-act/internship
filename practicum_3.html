@@ -461,6 +461,48 @@ const schName = id => { const s = sch(id); return s ? s.name : "—"; };
 const tchName = id => { const t = tch(id); return t ? t.name : "—"; };
 const prog  = () => DB.programs.find(p => p.id === P()) || DB.programs[0];
 
+/* ------------------------------------------- school groups (geography) */
+const schoolGroups = () => scope(DB.schoolGroups).sort((a,b) => a.name.localeCompare(b.name));
+const grp      = id => byId(DB.schoolGroups,id);
+const grpName  = id => { const g = grp(id); return g ? g.name : ""; };
+const schGroupId = schoolId => { const s = sch(schoolId); return s && s.groupId && grp(s.groupId) ? s.groupId : ""; };
+const groupSchools = groupId => schools().filter(s => schGroupId(s.id) === groupId)
+  .sort((a,b) => a.name.localeCompare(b.name));
+const ungroupedSchools = () => groupSchools("");
+function stuGroupId(studentId){ const p = activePlacement(studentId); return p ? schGroupId(p.schoolId) : ""; }
+function groupOptions(){ return schoolGroups().map(g => ({v:g.id, l:g.name})); }
+/* is the student at their placement on this date? returns {time} or null */
+function atPlacementOn(studentId, date){
+  const ss = sessions().filter(s => s.studentId === studentId && s.date === date);
+  if(ss.length){
+    const live = ss.find(s => !["Absent","Excused","Cancelled"].includes(s.status));
+    return live ? {time: live.schedStart || (activePlacement(studentId)||{}).startTime || ""} : null;
+  }
+  const p = activePlacement(studentId);
+  if(!p || !["Active","Confirmed"].includes(p.status)) return null;
+  if((p.startDate && date < p.startDate) || (p.endDate && date > p.endDate)) return null;
+  if(!(p.days||[]).includes(dayAbbr(date))) return null;
+  if(events().some(e => e.date === date && ["holiday","noschool"].includes(e.type))) return null;
+  return {time: p.startTime || ""};
+}
+/* students who still need an observation (and don't already have one booked on that date) */
+function needsObs(studentId){
+  const p = activePlacement(studentId);
+  return !!p && ["Active","Confirmed"].includes(p.status) && obsDone(studentId) < DB.settings.requiredObs;
+}
+function nextScheduledObs(studentId){
+  return studentObs(studentId).find(o => o.status === "Scheduled" && o.date >= today()) || null;
+}
+/* other students in the same group who are at placement that day and still need a visit */
+function sameDaySuggestions(groupId, date, excludeIds){
+  if(!groupId || !date) return [];
+  return students().filter(s => !(excludeIds||[]).includes(s.id) && stuGroupId(s.id) === groupId && needsObs(s.id)
+      && !studentObs(s.id).some(o => o.date === date && o.status !== "Missed"))
+    .map(s => { const at = atPlacementOn(s.id, date); return at ? {s, time:at.time, p:activePlacement(s.id)} : null; })
+    .filter(Boolean)
+    .sort((a,b) => String(a.time).localeCompare(String(b.time)));
+}
+
 /* ------------------------------------------------------ derived metrics */
 function activePlacement(studentId){
   const list = placements().filter(p => p.studentId === studentId && p.status !== "Declined");
@@ -550,7 +592,7 @@ function seed(){
       termStart:"2026-10-14", termEnd:"2027-04-30", defaultStart:"09:00", defaultEnd:"11:00", templates:{}, formOverrides:{}
     },
     students:[], schools:[], teachers:[], placements:[], sessions:[],
-    observations:[], comms:[], tasks:[], events:[], evaluations:[], forms:[], dismissed:[]
+    observations:[], comms:[], tasks:[], events:[], evaluations:[], forms:[], dismissed:[], schoolGroups:[]
   };
 
   /* --- schools -------------------------------------------------------- */
@@ -586,6 +628,15 @@ function seed(){
       "Greg Alton","galton@hcps.org","410-555-0367",[{name:"Greg Alton",email:"galton@hcps.org",role:"Principal"}],
       11.2,22,3,"Paused this year while the building is under renovation.",false)
   ];
+
+  /* --- school groups (for planning observation visits by area) ------- */
+  db.schoolGroups = [
+    {id:"grp_hdg", programId:PID, name:"Havre de Grace loop", notes:"Close together — easy to visit two or three in a morning."},
+    {id:"grp_abd", programId:PID, name:"Aberdeen loop", notes:""}
+  ];
+  const G = {sch_mead:"grp_hdg", sch_bester:"grp_hdg", sch_bay:"grp_hdg", sch_swan:"grp_hdg", sch_hdg:"grp_hdg",
+    sch_north:"grp_abd", sch_pines:"grp_abd"};
+  db.schools.forEach(x => { if(G[x.id]) x.groupId = G[x.id]; });
 
   /* --- partnering teachers ------------------------------------------- */
   const T = (id,schoolId,name,email,grade,content,days,pref,max,notes) =>
@@ -1348,7 +1399,7 @@ function dayItems(date, filter){
   const out = [];
   const f = filter || UI.calFilter || "all";
   const wants = kind => f === "all" || f === kind ||
-    (f.startsWith("student:") && kind === "intern") || (f.startsWith("school:")) || (f.startsWith("teacher:"));
+    (f.startsWith("student:") && kind === "intern") || (f.startsWith("school:")) || (f.startsWith("teacher:")) || (f.startsWith("group:"));
   events().filter(e => e.date === date).forEach(e => {
     const t = EVENT_TYPES[e.type] || EVENT_TYPES.meeting;
     if(f === "all" || f === "events" || f === e.type)
@@ -1359,6 +1410,7 @@ function dayItems(date, filter){
     if(f.startsWith("student:") && f.slice(8) !== o.studentId) return;
     const p = plc(o.placementId) || activePlacement(o.studentId) || {};
     if(f.startsWith("school:") && f.slice(7) !== p.schoolId) return;
+    if(f.startsWith("group:") && f.slice(6) !== schGroupId(p.schoolId)) return;
     if(f.startsWith("teacher:") && f.slice(8) !== p.teacherId) return;
     if(f === "intern" || f === "events") return;
     out.push({kind:"obs", cls:"obs", color:"var(--plum)",
@@ -1369,6 +1421,7 @@ function dayItems(date, filter){
     if(f.startsWith("student:") && f.slice(8) !== s.studentId) return;
     const p = plc(s.placementId) || {};
     if(f.startsWith("school:") && f.slice(7) !== p.schoolId) return;
+    if(f.startsWith("group:") && f.slice(6) !== schGroupId(p.schoolId)) return;
     if(f.startsWith("teacher:") && f.slice(8) !== p.teacherId) return;
     if(f === "obs" || f === "events" || (f !== "all" && f !== "intern" && !f.includes(":"))) return;
     out.push({kind:"intern", cls: s.status === "Absent" ? "absent" : "intern",
@@ -2179,8 +2232,9 @@ function previewTAMRoster(){
    Schools
    ========================================================================= */
 RENDER.schools = function(){
-  const f = UI.filters.schools = UI.filters.schools || {q:"",level:"",only:""};
+  const f = UI.filters.schools = UI.filters.schools || {q:"",level:"",only:"",group:""};
   let list = schools();
+  if(f.group) list = list.filter(s => f.group === "none" ? !schGroupId(s.id) : schGroupId(s.id) === f.group);
   if(f.q) list = list.filter(s => (s.name+" "+s.contactName+" "+s.address).toLowerCase().includes(f.q.toLowerCase()));
   if(f.level) list = list.filter(s => s.level === f.level);
   if(f.only === "open") list = list.filter(s => s.active && schoolCapacity(s.id) > 0);
@@ -2195,20 +2249,23 @@ RENDER.schools = function(){
     <input placeholder="Filter by name, contact or address" value="${attr(f.q)}"
            oninput="UI.filters.schools.q=this.value;render()" style="min-width:230px">
     <select onchange="UI.filters.schools.level=this.value;render()">${selectOpts(LEVELS,f.level,"Any level")}</select>
+    ${schoolGroups().length?`<select onchange="UI.filters.schools.group=this.value;render()">${selectOpts(
+      groupOptions().concat([{v:"none",l:"Not in a group"}]),f.group,"Any group")}</select>`:""}
     <select onchange="UI.filters.schools.only=this.value;render()">${selectOpts(
       [{v:"active",l:"Active only"},{v:"open",l:"Has open placements"}],f.only,"All schools")}</select>
     <div class="fill"></div><button class="btn sm gh" onclick="UI.filters.schools=null;render()">Clear</button>
   </div>
   ${table("schools",
-    [{k:"n",label:"School"},{k:"l",label:"Level"},{k:"c",label:"Main contact"},{k:"d",label:"Distance",num:true},
+    [{k:"n",label:"School"},{k:"l",label:"Level"},{k:"g",label:"Group"},{k:"c",label:"Main contact"},{k:"d",label:"Distance",num:true},
      {k:"t",label:"Teachers",num:true},{k:"f",label:"Filled",num:true},{k:"o",label:"Open seats",num:true},{k:"a",label:"Status"}],
     list.map(s => {
       const tt = teachers().filter(t => t.schoolId === s.id).length;
       const open = schoolCapacity(s.id);
-      return {__:{n:s.name,l:s.level,c:s.contactName,d:s.distanceMiles,t:tt,f:schoolFilled(s.id),o:open,a:s.active?1:0},
+      return {__:{n:s.name,l:s.level,g:grpName(schGroupId(s.id)),c:s.contactName,d:s.distanceMiles,t:tt,f:schoolFilled(s.id),o:open,a:s.active?1:0},
         click:`openSchool('${s.id}')`,
         cells:[`<span class="nm">${esc(s.name)}</span><div class="sm2">${esc(s.address)}</div>`,
-          esc(s.level), `${esc(s.contactName)}<div class="sm2">${esc(s.contactEmail)}</div>`,
+          esc(s.level), schGroupId(s.id)?esc(grpName(schGroupId(s.id))):`<span class="sm2">—</span>`,
+          `${esc(s.contactName)}<div class="sm2">${esc(s.contactEmail)}</div>`,
           `${s.distanceMiles} mi<div class="sm2">${s.driveMinutes} min</div>`, String(tt), String(schoolFilled(s.id)),
           open ? `<span class="tag t-sage">${open}</span>` : `<span class="tag t-slate">full</span>`,
           s.active ? `<span class="tag t-sage">Active</span>` : `<span class="tag t-slate">Inactive</span>`]};
@@ -2238,6 +2295,7 @@ function openSchool(id){
             <dt>Phone</dt><dd>${esc(s.phone||"—")}</dd>
             <dt>Administrators</dt><dd>${(s.admins||[]).map(a => `${esc(a.name)} <span class="sm2">${esc(a.role||"")} · ${esc(a.email)}</span>`).join("<br>")||"—"}</dd>
             <dt>Travel</dt><dd>${s.distanceMiles} miles · about ${s.driveMinutes} minutes</dd>
+            <dt>Group</dt><dd>${schGroupId(id) ? esc(grpName(schGroupId(id)))+` <span class="sm2">· with ${groupSchools(schGroupId(id)).filter(x=>x.id!==id).map(x=>esc(x.name)).join(", ")||"no other schools"}</span>` : "—"}</dd>
             <dt>Placements offered</dt><dd>${s.capacity}</dd>
           </dl>
           ${s.notes?`<div class="divider"></div><div style="font-size:13px">${esc(s.notes)}</div>`:""}
@@ -2302,6 +2360,8 @@ function editSchool(id){
       <div><label class="f">Phone</label><input class="in" id="f_ph" value="${attr(s.phone)}"></div>
       <div><label class="f">Active this year</label><select class="in" id="f_act">${selectOpts(
         [{v:"yes",l:"Yes — accepting interns"},{v:"no",l:"No — paused"}], s.active?"yes":"no")}</select></div>
+      <div><label class="f">Group (for planning visits)</label><select class="in" id="f_grp">${selectOpts(groupOptions(), schGroupId(id)||"", "No group")}</select>
+        ${schoolGroups().length?"":`<div class="hint">Create groups in Settings → School groups.</div>`}</div>
       <div><label class="f">Distance (miles)</label><input class="in" id="f_mi" type="number" step="0.1" value="${s.distanceMiles}"></div>
       <div><label class="f">Drive time (minutes)</label><input class="in" id="f_dm" type="number" value="${s.driveMinutes}"></div>
       <fieldset class="fieldset full"><legend>Administrators</legend>
@@ -2326,7 +2386,7 @@ function editSchool(id){
       const rec = {name, level:val("f_level"), address:val("f_addr"), contactName:val("f_cn"),
         contactEmail:val("f_ce"), phone:val("f_ph"), active: val("f_act")==="yes",
         distanceMiles:+val("f_mi")||0, driveMinutes:+val("f_dm")||0, capacity:+val("f_cap")||0,
-        admins, notes:val("f_notes")};
+        admins, notes:val("f_notes"), groupId:val("f_grp")};
       if(id) Object.assign(sch(id), rec);
       else DB.schools.push(Object.assign({id:uid("sch"), programId:P()}, rec));
       saveDB(); closeAllModals(); render(); toast(id?"School updated.":"School added.");
@@ -2757,6 +2817,7 @@ RENDER.calendar = function(){
   const filterOpts = [{v:"all",l:"All events"},{v:"intern",l:"Internship days only"},{v:"obs",l:"Observations only"},
     {v:"events",l:"School calendar only"}]
     .concat(students().filter(s=>activePlacement(s.id)).map(s => ({v:"student:"+s.id, l:"Student — "+s.first+" "+s.last})))
+    .concat(schoolGroups().map(g => ({v:"group:"+g.id, l:"Group — "+g.name})))
     .concat(schools().map(s => ({v:"school:"+s.id, l:"School — "+s.name})))
     .concat(teachers().map(t => ({v:"teacher:"+t.id, l:"Teacher — "+t.name})));
   let body = "";
@@ -2996,10 +3057,15 @@ function deleteSession(id){
    Observations
    ========================================================================= */
 RENDER.obs = function(){
-  const f = UI.filters.obs = UI.filters.obs || {status:"",school:""};
+  const f = UI.filters.obs = UI.filters.obs || {status:"",school:"",group:""};
+  const mode = UI.obsMode === "plan" ? "plan" : "list";
+  const modeSeg = `<div class="seg"><button class="${mode==="list"?"on":""}" onclick="UI.obsMode='list';render()">List</button>
+    <button class="${mode==="plan"?"on":""}" onclick="UI.obsMode='plan';render()">Plan by group</button></div>`;
+  if(mode === "plan") return obsPlanView(modeSeg);
   let list = observations();
   if(f.status) list = list.filter(o => o.status === f.status);
   if(f.school) list = list.filter(o => (plc(o.placementId)||{}).schoolId === f.school);
+  if(f.group) list = list.filter(o => schGroupId((plc(o.placementId)||activePlacement(o.studentId)||{}).schoolId) === f.group);
   list = list.sort((a,b) => a.date < b.date ? 1 : -1);
   const need = students().filter(s => obsOverdue(s.id));
   return `
@@ -3018,22 +3084,134 @@ RENDER.obs = function(){
       <button class="btn sm pri" onclick="editObs(null,'${s.id}')">Schedule</button></div>`).join("")}</div></div>`:""}
   <div class="toolbar">
     <select onchange="UI.filters.obs.status=this.value;render()">${selectOpts(OBS_STATUS,f.status,"Any status")}</select>
+    ${schoolGroups().length?`<select onchange="UI.filters.obs.group=this.value;render()">${selectOpts(groupOptions(),f.group||"","Any group")}</select>`:""}
     <select onchange="UI.filters.obs.school=this.value;render()">${selectOpts(schools().map(s=>({v:s.id,l:s.name})),f.school,"Any school")}</select>
     <div class="fill"></div><button class="btn sm gh" onclick="UI.filters.obs=null;render()">Clear</button>
+    ${modeSeg}
   </div>
-  ${table("obs",[{k:"d",label:"Date"},{k:"n",label:"Student"},{k:"sc",label:"School"},{k:"t",label:"Teacher"},
+  ${table("obs",[{k:"d",label:"Date"},{k:"n",label:"Student"},{k:"sc",label:"School"},{k:"gp",label:"Group"},{k:"t",label:"Teacher"},
       {k:"g",label:"Grade / content"},{k:"f",label:"Follow-up"},{k:"s",label:"Status"}],
     list.map(o => { const p = plc(o.placementId)||activePlacement(o.studentId)||{};
-      return {__:{d:o.date,n:stuName(o.studentId),sc:schName(p.schoolId),t:tchName(p.teacherId),
+      return {__:{d:o.date,n:stuName(o.studentId),sc:schName(p.schoolId),gp:grpName(schGroupId(p.schoolId)),t:tchName(p.teacherId),
           g:(tch(p.teacherId)||{}).contentArea||"",f:o.followUp?1:0,s:o.status},
         click:`editObs('${o.id}')`,
         cells:[`${fmtDate(o.date)}<div class="sm2">${esc(fmtTime(o.time))}</div>`, esc(stuName(o.studentId)),
-          esc(schName(p.schoolId)), esc(tchName(p.teacherId)),
+          esc(schName(p.schoolId)), schGroupId(p.schoolId)?esc(grpName(schGroupId(p.schoolId))):`<span class="sm2">—</span>`,
+          esc(tchName(p.teacherId)),
           `Grade ${esc((tch(p.teacherId)||{}).gradeLevel||"—")}<div class="sm2">${esc((tch(p.teacherId)||{}).contentArea||"")}</div>`,
           o.followUp?`<span class="tag t-gold">needed</span>`:`<span class="sm2">no</span>`, statusTag(o.status)]};
     }),
     `<b>No observations yet</b><p>Schedule the first visit and it lands on the calendar.</p>`)}`;
 };
+/* ---------------------------------------------- planning visits by group */
+function obsStillToBook(studentId){
+  if(!needsObs(studentId)) return false;
+  const booked = studentObs(studentId).filter(o => o.status === "Scheduled" && o.date >= today()).length;
+  return obsDone(studentId) + booked < DB.settings.requiredObs;
+}
+function groupBestDays(groupId, horizon){
+  const out = [];
+  for(let i=0;i<(horizon||21);i++){
+    const day = addDays(today(), i);
+    if([0,6].includes(dow(day))) continue;
+    const list = sameDaySuggestions(groupId, day).filter(x => obsStillToBook(x.s.id));
+    if(list.length) out.push({day, n:list.length, schools:new Set(list.map(x => x.p.schoolId)).size});
+  }
+  return out.sort((a,b) => b.n - a.n || a.schools - b.schools || (a.day < b.day ? -1 : 1)).slice(0,5)
+    .sort((a,b) => a.day < b.day ? -1 : 1);
+}
+function obsPlanView(modeSeg){
+  const groups = schoolGroups().map(g => ({id:g.id, name:g.name, notes:g.notes, schools:groupSchools(g.id)}));
+  const loose = ungroupedSchools();
+  if(loose.length) groups.push({id:"", name:"Not in a group", notes:"", schools:loose});
+  const card = g => {
+    const ids = g.schools.map(x => x.id);
+    const kids = students().filter(s => { const p = activePlacement(s.id);
+      return p && ids.includes(p.schoolId) && needsObs(s.id); })
+      .sort((a,b) => (obsOverdue(b.id)-obsOverdue(a.id)) || schName(activePlacement(a.id).schoolId).localeCompare(schName(activePlacement(b.id).schoolId)));
+    const overdue = kids.filter(s => obsOverdue(s.id)).length;
+    const toBook = kids.filter(s => obsStillToBook(s.id)).length;
+    const best = g.id ? groupBestDays(g.id) : [];
+    return `<div class="card" ${overdue?`style="border-left:3px solid var(--plum)"`:""}>
+      <div style="display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap">
+        <div style="flex:1;min-width:220px"><h3 style="margin-bottom:2px">${esc(g.name)}</h3>
+          <div class="sub" style="margin:0">${g.schools.map(x => esc(x.name)).join(" · ") || "No schools"}</div>
+          ${g.notes?`<div class="sm2" style="margin-top:4px">${esc(g.notes)}</div>`:""}</div>
+        <div style="text-align:right">
+          <span class="tag t-accent">${kids.length} still need${kids.length===1?"s":""} a visit</span>
+          ${toBook?` <span class="tag t-gold">${toBook} to book</span>`:""}
+          ${overdue?` <span class="tag t-plum">${overdue} overdue</span>`:""}
+          ${g.id?`<div style="margin-top:6px"><button class="btn sm gh" onclick="editGroup('${g.id}')">Edit group</button></div>`:""}
+        </div>
+      </div>
+      ${g.id && best.length ? `<div style="margin:12px 0 4px"><div class="sm2" style="margin-bottom:6px">Best days to visit this group in the next three weeks — the most interns who still need a visit are in their placements:</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">${best.map(b => `<button class="btn sm" onclick="planGroupDay('${g.id}','${b.day}')">
+          ${dayAbbr(b.day)} ${fmtDate(b.day)} · ${b.n} intern${b.n===1?"":"s"}, ${b.schools} school${b.schools===1?"":"s"}</button>`).join("")}
+          <button class="btn sm gh" onclick="planGroupDay('${g.id}','')">Pick another day…</button></div></div>`
+        : g.id && toBook ? `<p class="hint">No day in the next three weeks has these interns at their placements. <a href="#" onclick="planGroupDay('${g.id}','');return false">Pick a day</a></p>` : ""}
+      ${kids.length ? table("plan_"+(g.id||"none"),[{k:"n",label:"Student"},{k:"sc",label:"School"},{k:"dy",label:"Days"},
+          {k:"o",label:"Observations",num:true},{k:"nx",label:"Next visit"},{k:"a",label:""}],
+        kids.map(s => { const p = activePlacement(s.id); const nx = nextScheduledObs(s.id);
+          return {__:{n:s.first+" "+s.last, sc:schName(p.schoolId), dy:(p.days||[]).join(""), o:obsDone(s.id), nx:nx?nx.date:"9999"},
+            cells:[`<span class="nm">${esc(s.first+" "+s.last)}</span>${obsOverdue(s.id)?` <span class="tag t-plum">overdue</span>`:""}`,
+              `${esc(schName(p.schoolId))}<div class="sm2">${esc(tchName(p.teacherId))}</div>`,
+              `${esc((p.days||[]).join(", "))}<div class="sm2">${esc(timeRange(p.startTime,p.endTime))}</div>`,
+              `${obsDone(s.id)} / ${DB.settings.requiredObs}`,
+              nx ? `<a href="#" onclick="editObs('${nx.id}');return false">${fmtDate(nx.date)}</a><div class="sm2">${esc(fmtTime(nx.time))}</div>` : `<span class="sm2">none booked</span>`,
+              `<button class="btn sm ${obsStillToBook(s.id)?"pri":""}" onclick="editObs(null,'${s.id}')">Schedule</button>`]}; }), "")
+        : `<p class="hint" style="margin:8px 0 0">Everyone placed here has their required observations. 🎉</p>`}
+    </div>`;
+  };
+  return `
+  <div class="phead">
+    <div><h1>Observations</h1><p>Plan visits by area — schools grouped so you can see more than one intern per trip.</p></div>
+    <div class="sp"><button class="btn" onclick="editGroup()">Add a group</button>
+      <button class="btn pri" onclick="editObs()">Schedule an observation</button></div>
+  </div>
+  <div class="toolbar"><span class="sm2">${schoolGroups().length} group${schoolGroups().length===1?"":"s"} · manage them here or in Settings → School groups</span>
+    <div class="fill"></div>${modeSeg}</div>
+  ${!schoolGroups().length ? `<div class="card"><div class="empty"><b>No school groups yet</b>
+      <p>Group schools that are close together — for example by town or by the route you drive — and this page will show who still needs a visit in each area and which days line up.</p>
+      <button class="btn pri" onclick="editGroup()">Create the first group</button></div></div>` : ""}
+  ${groups.filter(g => g.schools.length || g.id).map(card).join("")}`;
+}
+function planGroupDay(groupId, date){
+  const d = date || addDays(today(), 1);
+  const booked = observations().filter(o => o.date === d && o.status === "Scheduled" &&
+    schGroupId((plc(o.placementId)||activePlacement(o.studentId)||{}).schoolId) === groupId);
+  const list = sameDaySuggestions(groupId, d);
+  openModal({title:"Plan a visit — "+grpName(groupId), wide:true,
+    body:`<div class="fgrid">
+      <div><label class="f">Day</label><input class="in" id="pg_day" type="date" value="${attr(d)}"></div>
+      <div><p class="hint" style="margin-top:22px">${fmtDateFull(d)}</p></div>
+    </div>
+    ${booked.length ? `<div class="divider"></div><div class="sm2" style="margin-bottom:6px">Already on the calendar that day in this group:</div>
+      <div class="list">${booked.sort((a,b)=>String(a.time).localeCompare(String(b.time))).map(o => { const p = plc(o.placementId)||activePlacement(o.studentId)||{};
+        return `<div class="row"><div class="gr"><div class="ttl">${esc(fmtTime(o.time))} · ${esc(stuName(o.studentId))}</div>
+          <div class="mt">${esc(schName(p.schoolId))} · ${esc(tchName(p.teacherId))}</div></div></div>`; }).join("")}</div>` : ""}
+    <div class="divider"></div>
+    ${list.length ? `<div class="sm2" style="margin-bottom:6px">Interns in this group at their placements that day who still need a visit. Check the ones to schedule and adjust times:</div>
+      <div class="list">${list.map((x,i) => `<div class="row">
+        <input type="checkbox" class="pg_c" data-sid="${x.s.id}" data-i="${i}">
+        <div class="gr"><div class="ttl">${esc(x.s.first+" "+x.s.last)}${obsOverdue(x.s.id)?` <span class="tag t-plum">overdue</span>`:""}</div>
+          <div class="mt">${esc(schName(x.p.schoolId))} · ${esc(tchName(x.p.teacherId))} · ${esc(timeRange(x.p.startTime,x.p.endTime))} · ${obsDone(x.s.id)} of ${DB.settings.requiredObs} done${nextScheduledObs(x.s.id)?" · next booked "+fmtDate(nextScheduledObs(x.s.id).date):""}</div></div>
+        <input class="in" type="time" id="pg_t${i}" value="${attr(x.time)}" style="width:120px"></div>`).join("")}</div>`
+      : `<p class="hint" style="margin:0">Nobody in this group who still needs a visit is at their placement on this day.</p>`}`,
+    foot:`<div class="fill"></div><button class="btn" onclick="closeModal()">Close</button>
+          ${list.length?`<button class="btn pri" id="pgSave">Schedule selected</button>`:""}`,
+    after(){
+      $("#pg_day").onchange = () => { const v = val("pg_day"); closeModal(); planGroupDay(groupId, v); };
+      const b = $("#pgSave"); if(b) b.onclick = () => {
+        const picks = [...document.querySelectorAll(".pg_c")].filter(c => c.checked);
+        if(!picks.length) return toast("Check at least one intern.", true);
+        picks.forEach(c => { const sid = c.dataset.sid;
+          DB.observations.push({id:uid("obs"), programId:P(), studentId:sid, placementId:(activePlacement(sid)||{}).id||null,
+            date:d, time:val("pg_t"+c.dataset.i), status:"Scheduled", notes:"", strengths:"", growth:"", followUp:false, rubric:{}}); });
+        saveDB(); closeAllModals(); render();
+        toast(picks.length+" observation"+(picks.length===1?"":"s")+" scheduled for "+fmtDate(d)+".");
+      };
+    }});
+}
 function editObs(id, studentId){
   const o = id ? observations().find(x => x.id === id) : null;
   const sid = o ? o.studentId : (studentId || (students().find(x=>activePlacement(x.id))||{}).id);
@@ -3048,6 +3226,7 @@ function editObs(id, studentId){
       <div><label class="f">Date</label><input class="in" id="o_date" type="date" value="${attr(d.date)}"></div>
       <div><label class="f">Time</label><input class="in" id="o_time" type="time" value="${attr(d.time)}"></div>
       <div class="full"><p class="hint" style="margin:0">${p?`${esc(schName(p.schoolId))} · ${esc(tchName(p.teacherId))} · Grade ${esc((tch(p.teacherId)||{}).gradeLevel||"")} ${esc((tch(p.teacherId)||{}).contentArea||"")}`:"No active placement on file."}</p></div>
+      <div class="full" id="o_sugg"></div>
       <div class="full"><label class="f">What happened during the visit</label><textarea class="in" id="o_notes">${esc(d.notes)}</textarea></div>
       <div><label class="f">Strengths</label><textarea class="in" id="o_str">${esc(d.strengths)}</textarea></div>
       <div><label class="f">Areas for growth</label><textarea class="in" id="o_gro">${esc(d.growth)}</textarea></div>
@@ -3063,15 +3242,39 @@ function editObs(id, studentId){
           <button class="btn" onclick="printObsForm('${id}')">Print form</button>`:""}
           <div class="fill"></div><button class="btn" onclick="closeModal()">Cancel</button>
           <button class="btn pri" id="obsSave">Save observation</button>`,
-    after(){ $("#obsSave").onclick = () => {
+    after(){
+      const drawSugg = () => {
+        const box = document.getElementById("o_sugg"); if(!box) return;
+        const sidNow = val("o_stu"), dNow = val("o_date"), gid = stuGroupId(sidNow);
+        if(val("o_status") !== "Scheduled" || !gid || !dNow || dNow < today()){ box.innerHTML = ""; return; }
+        const list = sameDaySuggestions(gid, dNow, [sidNow]);
+        box.innerHTML = list.length ? `<div class="card" style="margin:0;background:var(--bg2,#f7f5f0);border-left:3px solid var(--plum)">
+          <b style="font-size:13px">Also in ${esc(grpName(gid))} on ${fmtDate(dNow)}</b>
+          <div class="sm2" style="margin:2px 0 8px">These interns are at nearby placements that day and still need a visit. Check any to schedule them on the same trip.</div>
+          ${list.map((x,i) => `<label class="f" style="font-weight:400;display:flex;gap:8px;align-items:center;margin:4px 0">
+            <input type="checkbox" class="o_also" data-sid="${x.s.id}" data-i="${i}">
+            <span style="flex:1">${esc(x.s.first+" "+x.s.last)} · ${esc(schName(x.p.schoolId))} · ${esc(tchName(x.p.teacherId))}
+              <span class="sm2">· ${obsDone(x.s.id)} of ${DB.settings.requiredObs} done${obsOverdue(x.s.id)?" · overdue":""}${nextScheduledObs(x.s.id)?" · next booked "+fmtDate(nextScheduledObs(x.s.id).date):""}</span></span>
+            <input class="in" type="time" id="o_also_t${i}" value="${attr(x.time)}" style="width:115px"></label>`).join("")}</div>`
+          : `<p class="hint" style="margin:0">No other interns in ${esc(grpName(gid))} who still need a visit are at their placements on ${fmtDate(dNow)}.</p>`;
+      };
+      ["o_stu","o_date","o_status"].forEach(k => { const e = document.getElementById(k); if(e) e.addEventListener("change", drawSugg); });
+      drawSugg();
+      $("#obsSave").onclick = () => {
       const stuId = val("o_stu");
       const rubric = {}; RUBRIC.forEach((k,i) => rubric[k] = +val("o_r"+i)||0);
+      const also = [...document.querySelectorAll(".o_also")].filter(c => c.checked)
+        .map(c => ({sid:c.dataset.sid, time:val("o_also_t"+c.dataset.i)}));
       const rec = {studentId:stuId, placementId:(activePlacement(stuId)||{}).id||null, date:val("o_date"),
         time:val("o_time"), status:val("o_status"), notes:val("o_notes"), strengths:val("o_str"),
         growth:val("o_gro"), followUp:checked("o_fu"), rubric};
       if(id) Object.assign(observations().find(x=>x.id===id), rec);
       else DB.observations.push(Object.assign({id:uid("obs"), programId:P()}, rec));
-      saveDB(); closeAllModals(); render(); toast("Observation saved.");
+      also.forEach(a => DB.observations.push({id:uid("obs"), programId:P(), studentId:a.sid,
+        placementId:(activePlacement(a.sid)||{}).id||null, date:rec.date, time:a.time, status:"Scheduled",
+        notes:"", strengths:"", growth:"", followUp:false, rubric:{}}));
+      saveDB(); closeAllModals(); render();
+      toast(also.length ? "Observation saved, plus "+also.length+" more on the same trip." : "Observation saved.");
     };}});
 }
 function deleteObs(id){
@@ -3651,10 +3854,10 @@ const REPORTS = {
           (attendanceRate(s.id)??"—")+(attendanceRate(s.id)===null?"":"%")]; })};
   }},
   observations:{name:"Observation completion", build(f){
-    return {cols:["Student","School","Required","Completed","Scheduled","Overdue","Last observation"],
+    return {cols:["Student","School","Group","Required","Completed","Scheduled","Overdue","Last observation"],
       rows: filterStudents(f).map(s => { const o = studentObs(s.id);
         const last = o.filter(x => x.status==="Completed").slice(-1)[0];
-        return [s.first+" "+s.last, schName((activePlacement(s.id)||{}).schoolId), DB.settings.requiredObs,
+        return [s.first+" "+s.last, schName((activePlacement(s.id)||{}).schoolId), grpName(stuGroupId(s.id))||"—", DB.settings.requiredObs,
           obsDone(s.id), o.filter(x=>x.status==="Scheduled").length, obsOverdue(s.id)?"yes":"no",
           last?last.date:"—"]; })};
   }},
@@ -3675,6 +3878,7 @@ const REPORTS = {
 function filterStudents(f){
   return students().filter(s => {
     if(f.school){ const p = activePlacement(s.id); if(!p || p.schoolId !== f.school) return false; }
+    if(f.group && stuGroupId(s.id) !== f.group) return false;
     if(f.grade && s.grade !== f.grade) return false;
     if(f.student && s.id !== f.student) return false;
     return s.status !== "Withdrawn" || f.includeWithdrawn;
@@ -3694,10 +3898,11 @@ RENDER.reports = function(){
   <div class="toolbar">
     <select onchange="UI.filters.reports.which=this.value;render()">${selectOpts(
       Object.keys(REPORTS).map(k => ({v:k, l:REPORTS[k].name})), f.which)}</select>
+    ${schoolGroups().length?`<select onchange="UI.filters.reports.group=this.value;render()">${selectOpts(groupOptions(),f.group||"","Any group")}</select>`:""}
     <select onchange="UI.filters.reports.school=this.value;render()">${selectOpts(schools().map(s=>({v:s.id,l:s.name})),f.school,"Any school")}</select>
     <select onchange="UI.filters.reports.grade=this.value;render()">${selectOpts(["9","10","11","12"],f.grade,"Any grade")}</select>
     <select onchange="UI.filters.reports.student=this.value;render()">${selectOpts(students().map(s=>({v:s.id,l:s.first+" "+s.last})),f.student,"All students")}</select>
-    <div class="fill"></div><button class="btn sm gh" onclick="UI.filters.reports={which:'${f.which}',school:'',grade:'',student:''};render()">Clear</button>
+    <div class="fill"></div><button class="btn sm gh" onclick="UI.filters.reports={which:'${f.which}',school:'',grade:'',student:'',group:''};render()">Clear</button>
   </div>
   ${table("report", data.cols.map((c,i) => ({k:"c"+i, label:c, num: typeof data.rows[0]?.[i] === "number"})),
     data.rows.map(r => ({__:Object.fromEntries(r.map((v,i)=>["c"+i,v])), cells:r.map(v => esc(v))})),
@@ -3733,9 +3938,9 @@ function exportCSV(what){
         hoursRequired(s.id), hoursDone(s.id), hoursRemaining(s.id), attendanceRate(s.id)??"", obsDone(s.id),
         s.parentName,s.parentEmail,s.parentPhone,s.schoolNurse||"",s.notes]; });
   } else if(what === "schools"){
-    head = ["School","Level","Address","Contact","Contact email","Phone","Distance (mi)","Drive (min)",
+    head = ["School","Level","Group","Address","Contact","Contact email","Phone","Distance (mi)","Drive (min)",
       "Placements offered","Teachers","Filled","Open seats","Active","Notes"];
-    rows = schools().map(s => [s.name,s.level,s.address,s.contactName,s.contactEmail,s.phone,s.distanceMiles,
+    rows = schools().map(s => [s.name,s.level,grpName(schGroupId(s.id)),s.address,s.contactName,s.contactEmail,s.phone,s.distanceMiles,
       s.driveMinutes,s.capacity,teachers().filter(t=>t.schoolId===s.id).length,schoolFilled(s.id),
       schoolCapacity(s.id),s.active?"yes":"no",s.notes]);
   } else if(what === "teachers"){
@@ -3755,9 +3960,9 @@ function exportCSV(what){
         s.schedStart,s.schedEnd,s.actualStart||"",s.actualEnd||"",s.hours||0,s.status,s.activity,
         s.verified?"yes":"no",s.reflection]; });
   } else if(what === "observations"){
-    head = ["Date","Time","Student","School","Teacher","Status","Follow-up","Strengths","Areas for growth","Notes"];
+    head = ["Date","Time","Student","School","Group","Teacher","Status","Follow-up","Strengths","Areas for growth","Notes"];
     rows = observations().map(o => { const p = plc(o.placementId)||{};
-      return [o.date,o.time,stuName(o.studentId),schName(p.schoolId),tchName(p.teacherId),o.status,
+      return [o.date,o.time,stuName(o.studentId),schName(p.schoolId),grpName(schGroupId(p.schoolId)),tchName(p.teacherId),o.status,
         o.followUp?"yes":"no",o.strengths,o.growth,o.notes]; });
   } else if(what === "comms"){
     head = ["Date","Type","Recipient kind","Recipient","Subject","Status","Follow-up","Student"];
@@ -3827,10 +4032,12 @@ function printObsForm(id){
 }
 function wordReport(){
   const r = currentReport();
-  wordDoc(slug(r.name)+"-"+today()+".doc", r.name,
-    `<h1>${esc(r.name)}</h1><div class="meta">${esc(prog().name)} · ${r.data.rows.length} rows · ${fmtDateFull(today())}</div>
-     <table><thead><tr>${r.data.cols.map(c => "<th>"+esc(c)+"</th>").join("")}</tr></thead>
-     <tbody>${r.data.rows.map(row => "<tr>"+row.map(v => "<td>"+esc(v)+"</td>").join("")+"</tr>").join("")}</tbody></table>`);
+  openExportStyleOverride("Reports", (override) => {
+    wordDoc(slug(r.name)+"-"+today()+".doc", r.name,
+      `<h1>${esc(r.name)}</h1><div class="meta">${esc(prog().name)} · ${r.data.rows.length} rows · ${fmtDateFull(today())}</div>
+       <table><thead><tr>${r.data.cols.map(c => "<th>"+esc(c)+"</th>").join("")}</tr></thead>
+       <tbody>${r.data.rows.map(row => "<tr>"+row.map(v => "<td>"+esc(v)+"</td>").join("")+"</tr>").join("")}</tbody></table>`, override);
+  });
 }
 function printReport(){
   const r = currentReport();
@@ -3889,7 +4096,8 @@ function editTemplate(type, fromComposer){
         <div id="tpl_prev" style="white-space:pre-wrap;font-size:13px;line-height:1.6"></div></div>`,
     foot:`${custom ? `<button class="btn dang" onclick="deleteTemplate('${attr(type)}')">Delete template</button>`
           : edited ? `<button class="btn" onclick="restoreTemplate('${attr(type)}')">Restore original</button>` : ""}
-          foot:`<button class="btn" onclick="openStyleEditor('${type}', () => render())">Customize colors & fonts</button>
+      <button class="btn" onclick="openStyleEditor('${type}', () => render())">Customize colors & fonts</button>
+      <div class="fill"></div>
       <button class="btn" onclick="closeModal()">Cancel</button>
       <button class="btn pri" id="tmplSave">Save</button>`,
     after(){
@@ -4470,7 +4678,6 @@ function wordDoc(filename, title, inner, styleOverride){
   download(filename, html, "application/msword");
   toast("Word file downloaded. It opens in Word, Pages or Google Docs and stays fully editable.");
 }
-}
 /* the five built-ins keep their old entry points, so buttons elsewhere still work */
 function printStudentProfile(id){ generateDocs("bi_profile", [id], "print"); }
 function printAgreement(id){ generateDocs("bi_agreement", [id], "print"); }
@@ -4702,6 +4909,19 @@ RENDER.settings = function(){
       </div>
     </div>
     <div>
+      <div class="card" id="groupsCard"><h3>School groups</h3>
+        <p class="sub">Group schools that sit near each other so observation visits can be planned by area. Each school belongs to one group.</p>
+        ${schoolGroups().length ? `<div class="list">${schoolGroups().map(g => { const ss = groupSchools(g.id);
+          return `<div class="row">
+          <div class="gr"><div class="ttl">${esc(g.name)}</div>
+            <div class="mt">${ss.length ? ss.map(x => esc(x.name)).join(" · ") : "No schools yet"}</div></div>
+          <button class="btn sm" onclick="editGroup('${g.id}')">Edit</button></div>`; }).join("")}</div>`
+          : `<p class="hint" style="margin:0">No groups yet.</p>`}
+        ${ungroupedSchools().length ? `<p class="hint">Not in a group: ${ungroupedSchools().map(x => esc(x.name)).join(", ")}.</p>` : ""}
+        <div style="display:flex;gap:8px;margin-top:10px">
+          <button class="btn" onclick="editGroup()">Add a group</button>
+          ${schoolGroups().length ? `<button class="btn gh" onclick="UI.obsMode='plan';go('obs')">Plan observations by group</button>` : ""}</div>
+      </div>
       <div class="card"><h3>Programs</h3>
         <p class="sub">Each program keeps its own students, schools, teachers and calendar. Nothing crosses between them.</p>
         <div class="list">${DB.programs.map(pr => `<div class="row">
@@ -4752,6 +4972,52 @@ function saveSettings(){
     absenceAlert:+val("st_abs")||3, obsGraceDays:+val("st_grace")||21});
   saveDB(); render(); toast("Settings saved.");
 }
+function editGroup(id){
+  const g = id ? grp(id) : {name:"", notes:""};
+  const all = schools().slice().sort((a,b) => a.name.localeCompare(b.name));
+  openModal({title: id ? "Edit "+g.name : "Add a school group", wide:true,
+    body:`<div class="fgrid">
+      <div class="full"><label class="f">Group name</label>
+        <input class="in" id="gp_name" value="${attr(g.name)}" placeholder="e.g. Havre de Grace loop, North end, Route 40 corridor"></div>
+      <div class="full"><label class="f">Notes</label>
+        <input class="in" id="gp_notes" value="${attr(g.notes||"")}" placeholder="Parking, which school to start at, travel tips…"></div>
+      <fieldset class="fieldset full"><legend>Schools in this group</legend>
+        ${all.length ? `<div class="grid g2" style="gap:6px 16px">${all.map(x => { const cur = schGroupId(x.id);
+          const other = cur && cur !== id ? grpName(cur) : "";
+          return `<label class="f" style="font-weight:400;margin:0"><input type="checkbox" class="gp_s" value="${x.id}" ${id && cur===id?"checked":""}>
+            ${esc(x.name)}${other?` <span class="sm2">· now in ${esc(other)}</span>`:""}${x.active?"":` <span class="sm2">· inactive</span>`}</label>`; }).join("")}</div>
+          <p class="hint">Checking a school that is already in another group moves it here.</p>`
+          : `<p class="hint" style="margin:0">Add schools first.</p>`}
+      </fieldset>
+    </div>`,
+    foot:`${id?`<button class="btn dang" onclick="deleteGroup('${id}')">Delete group</button>`:""}
+          <div class="fill"></div><button class="btn" onclick="closeModal()">Cancel</button>
+          <button class="btn pri" id="gpSave">Save group</button>`,
+    after(){ $("#gpSave").onclick = () => {
+      const name = val("gp_name");
+      if(!name) return toast("The group needs a name.", true);
+      if(schoolGroups().some(x => x.id !== id && x.name.toLowerCase() === name.toLowerCase()))
+        return toast("A group with that name already exists.", true);
+      let gid = id;
+      if(id) Object.assign(grp(id), {name, notes:val("gp_notes")});
+      else { gid = uid("grp"); DB.schoolGroups.push({id:gid, programId:P(), name, notes:val("gp_notes")}); }
+      const picked = [...document.querySelectorAll(".gp_s")].filter(c => c.checked).map(c => c.value);
+      schools().forEach(x => {
+        if(picked.includes(x.id)) x.groupId = gid;
+        else if(x.groupId === gid) x.groupId = "";
+      });
+      saveDB(); closeAllModals(); render(); toast(id ? "Group updated." : "Group added.");
+    };}});
+}
+function deleteGroup(id){
+  const n = groupSchools(id).length;
+  confirmAction("Delete the "+grpName(id)+" group?",
+    n ? "Its "+n+" school"+(n===1?"":"s")+" stay on file and simply become ungrouped." : "No schools are in it.", () => {
+    schools().forEach(x => { if(x.groupId === id) x.groupId = ""; });
+    DB.schoolGroups = DB.schoolGroups.filter(x => x.id !== id);
+    saveDB(); closeAllModals(); render(); toast("Group deleted.");
+  }, "Delete");
+}
 function addProgram(){
   openModal({title:"Add a program", narrow:true,
     body:`<label class="f">Program name</label><input class="in" id="pg_n" placeholder="Teacher Academy — …">
@@ -4770,7 +5036,7 @@ function addProgram(){
 function deleteProgram(id){
   const pr = DB.programs.find(x => x.id === id);
   confirmAction("Delete "+pr.name+"?", "Every student, school, teacher, placement and record inside it goes too.", () => {
-    ["students","schools","teachers","placements","sessions","observations","comms","tasks","events","evaluations"]
+    ["students","schools","teachers","placements","sessions","observations","comms","tasks","events","evaluations","schoolGroups"]
       .forEach(k => DB[k] = DB[k].filter(r => r.programId !== id));
     DB.programs = DB.programs.filter(x => x.id !== id);
     if(P() === id) DB.activeProgramId = DB.programs[0].id;
@@ -4795,6 +5061,7 @@ function restore(input){
       DB = data;
       if(!DB.dismissed) DB.dismissed = [];
       if(!DB.forms) DB.forms = [];
+      if(!DB.schoolGroups) DB.schoolGroups = [];
       DB.settings.formOverrides = DB.settings.formOverrides || {};
       DB.settings.templates = DB.settings.templates || {};
       saveDB(); go("dashboard"); toast("Backup restored.");
@@ -4831,7 +5098,7 @@ function startEmpty(){
         programs:[{id, name, facilitator:val("se_fac"), email:val("se_email"), phone:prog().phone||""}],
         settings:Object.assign({}, DB.settings, {templates:keptTemplates, formOverrides:keptOverrides}),
         students:[], schools:[], teachers:[], placements:[], sessions:[], observations:[],
-        comms:[], tasks:[], events:keptEvents, evaluations:[], forms:keptForms, dismissed:[]
+        comms:[], tasks:[], events:keptEvents, evaluations:[], forms:keptForms, dismissed:[], schoolGroups:[]
       };
       saveDB(); closeAllModals(); go("students");
       toast("Sample students, schools, teachers and placements erased. Your calendar is untouched — import a roster or add your first school.");
@@ -4855,6 +5122,7 @@ function resetAll(){
   }
   DB.dismissed = DB.dismissed || [];
   DB.forms = DB.forms || [];
+  DB.schoolGroups = DB.schoolGroups || [];
   DB.settings = Object.assign({requiredHours:60,requiredObs:2,obsGraceDays:14,absenceAlert:3,
     termStart:"2026-10-14",termEnd:"2027-04-30",defaultStart:"09:00",defaultEnd:"11:00"}, DB.settings||{});
   DB.settings.templates = DB.settings.templates || {};
