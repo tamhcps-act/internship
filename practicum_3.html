@@ -292,6 +292,15 @@ textarea.in{min-height:78px;resize:vertical;line-height:1.5}
   .kv{grid-template-columns:1fr}
 }
 .menubtn{display:none}
+.selpop{position:fixed;z-index:100000;background:#fff;border:1px solid var(--line2,#ccc);border-radius:var(--r,6px);
+  box-shadow:0 8px 24px rgba(0,0,0,.18);max-height:320px;display:flex;flex-direction:column;font-size:13.5px;max-width:min(520px,96vw)}
+.selpop-q{margin:6px;padding:6px 8px;border:1px solid var(--line2,#ccc);border-radius:4px;font:inherit}
+.selpop-list{overflow:auto;padding:4px 0}
+.selpop-o{padding:6px 12px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.selpop-o:hover,.selpop-o.hi{background:var(--accent,#1f5f7a);color:#fff}
+.selpop-o.on{font-weight:600}
+.selpop-o.dis{opacity:.45;cursor:default}
+.selpop-g{padding:6px 12px 2px;font-size:11px;font-weight:700;text-transform:uppercase;color:#888}
 </style>
 </head>
 <body>
@@ -1044,6 +1053,89 @@ function drawModal(){
 }
 function closeModal(){ MODAL_STACK.pop(); drawModal(); }
 function closeAllModals(){ MODAL_STACK = []; drawModal(); }
+
+/* ---------------------------------------------------------------------------
+   App-drawn dropdown lists. Some hosts (e.g. Hangar) close the browser's own
+   <select> popup the instant it opens, so every dropdown opens this list instead.
+   The real <select> keeps its value and still fires "change", so nothing else changes.
+   --------------------------------------------------------------------------- */
+let SELPOP = null;
+function closeSelPop(){ if(SELPOP){ SELPOP.el.remove(); SELPOP = null; } }
+function openSelPop(sel){
+  closeSelPop();
+  const r = sel.getBoundingClientRect();
+  const el = document.createElement("div");
+  el.className = "selpop";
+  const items = [];
+  [...sel.children].forEach(ch => {
+    if(ch.tagName === "OPTGROUP"){
+      items.push({group:ch.label});
+      [...ch.children].forEach(o => items.push({o}));
+    } else items.push({o:ch});
+  });
+  const many = items.filter(x => x.o).length > 12;
+  el.innerHTML = (many ? `<input class="selpop-q" placeholder="Type to filter…">` : "") + `<div class="selpop-list"></div>`;
+  document.body.appendChild(el);
+  const list = el.querySelector(".selpop-list");
+  let active = -1;
+  const draw = q => {
+    q = (q||"").toLowerCase();
+    list.innerHTML = items.map((x,i) => x.group !== undefined
+      ? (q ? "" : `<div class="selpop-g">${esc(x.group)}</div>`)
+      : (!q || x.o.textContent.toLowerCase().includes(q))
+        ? `<div class="selpop-o${x.o.value===sel.value?" on":""}${x.o.disabled?" dis":""}" data-i="${i}">${esc(x.o.textContent)||"&nbsp;"}</div>` : "").join("")
+      || `<div class="selpop-g">No matches</div>`;
+    active = -1;
+  };
+  draw("");
+  const below = window.innerHeight - r.bottom, h = Math.min(320, el.offsetHeight);
+  el.style.minWidth = Math.max(r.width, 180) + "px";
+  el.style.left = Math.max(4, Math.min(r.left, window.innerWidth - el.offsetWidth - 4)) + "px";
+  el.style.top = (below >= h + 8 || below > r.top ? r.bottom + 2 : Math.max(4, r.top - h - 2)) + "px";
+  const cur = list.querySelector(".on"); if(cur) cur.scrollIntoView({block:"nearest"});
+  const pick = i => {
+    const x = items[i]; if(!x || !x.o || x.o.disabled) return;
+    closeSelPop(); sel.focus();
+    if(sel.value !== x.o.value){
+      sel.value = x.o.value;
+      sel.dispatchEvent(new Event("input", {bubbles:true}));
+      sel.dispatchEvent(new Event("change", {bubbles:true}));
+    }
+  };
+  el.addEventListener("mousedown", e => {
+    const o = e.target.closest(".selpop-o");
+    if(!e.target.closest(".selpop-q")) e.preventDefault();
+    if(o) pick(+o.dataset.i);
+  });
+  const q = el.querySelector(".selpop-q");
+  if(q){ q.addEventListener("input", () => draw(q.value)); setTimeout(() => q.focus(), 0); }
+  SELPOP = {el, sel, list, pick, move(d){
+    const opts = [...list.querySelectorAll(".selpop-o:not(.dis)")]; if(!opts.length) return;
+    opts.forEach(o => o.classList.remove("hi"));
+    if(active < 0) active = Math.max(0, opts.findIndex(o => o.classList.contains("on")));
+    else active = (active + d + opts.length) % opts.length;
+    opts[active].classList.add("hi"); opts[active].scrollIntoView({block:"nearest"});
+  }, enter(){ const o = list.querySelector(".selpop-o.hi") || (q && q.value && list.querySelector(".selpop-o:not(.dis)")); if(o) pick(+o.dataset.i); }};
+}
+document.addEventListener("mousedown", e => {
+  if(SELPOP && e.target.closest(".selpop")) return;
+  const sel = e.target.closest && e.target.closest("select");
+  if(sel && !sel.multiple && !sel.disabled && !(sel.size > 1)){
+    e.preventDefault();
+    if(SELPOP && SELPOP.sel === sel){ closeSelPop(); return; }
+    sel.focus(); openSelPop(sel); return;
+  }
+  closeSelPop();
+}, true);
+document.addEventListener("keydown", e => {
+  if(!SELPOP) return;
+  if(e.key === "Escape"){ e.preventDefault(); e.stopImmediatePropagation(); const sl = SELPOP.sel; closeSelPop(); sl.focus(); return; }
+  if(e.key === "ArrowDown" || e.key === "ArrowUp"){ e.preventDefault(); SELPOP.move(e.key === "ArrowDown" ? 1 : -1); return; }
+  if(e.key === "Enter"){ e.preventDefault(); SELPOP.enter(); return; }
+  if(e.key === "Tab") closeSelPop();
+}, true);
+window.addEventListener("resize", closeSelPop);
+document.addEventListener("scroll", e => { if(SELPOP && !SELPOP.el.contains(e.target)) closeSelPop(); }, true);
 document.addEventListener("keydown", e => {
   if(e.key === "Escape" && MODAL_STACK.length) closeModal();
 });
