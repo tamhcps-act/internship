@@ -2335,6 +2335,7 @@ RENDER.schools = function(){
   <div class="phead">
     <div><h1>Schools</h1><p>Partner buildings, their contacts, and how much room each one has left.</p></div>
     <div class="sp"><button class="btn" onclick="exportCSV('schools')">Export CSV</button>
+      <button class="btn" onclick="bulkTravel()">Quick-edit travel & groups</button>
       <button class="btn pri" onclick="editSchool()">Add a school</button></div>
   </div>
   <div class="toolbar">
@@ -2436,6 +2437,51 @@ function openSchool(id){
           <div class="fill"></div>
           <button class="btn dang" onclick="deleteSchool('${id}')">Delete</button>`
   });
+}
+/* one screen to type every school's group, intern travel and your drive times */
+function bulkTravel(){
+  const sp = startPoints();
+  const list = schools().slice().sort((a,b) => a.name.localeCompare(b.name));
+  const f = UI.filters.bulkTravel = UI.filters.bulkTravel || {q:"", active:true};
+  const shown = x => (!f.q || x.name.toLowerCase().includes(f.q.toLowerCase())) && (!f.active || x.active);
+  const refilter = `document.querySelectorAll('#bt_tbl tbody tr').forEach(r=>r.style.display=(r.dataset.n.includes((UI.filters.bulkTravel.q||'').toLowerCase())&&(!UI.filters.bulkTravel.active||r.dataset.a==='1'))?'':'none')`;
+  openModal({title:"Quick-edit travel and groups", wide:true,
+    body:`<p class="sub" style="margin-top:0">Type straight down each column — Tab moves to the next box. Blank “your drive” boxes fall back to the interns' travel time. Nothing is saved until you click Save all.</p>
+      <input class="in" id="bt_q" placeholder="Filter schools…" value="${attr(f.q)}" style="max-width:280px;margin-bottom:8px"
+        oninput="UI.filters.bulkTravel.q=this.value;${refilter}">
+      <label style="font-size:13px;margin-left:12px"><input type="checkbox" ${f.active?"checked":""} onchange="UI.filters.bulkTravel.active=this.checked;${refilter}"> Active schools only</label>
+      <div style="overflow:auto;max-height:60vh">
+      <table class="tbl" id="bt_tbl" style="width:100%;border-collapse:collapse;font-size:13px">
+        <thead><tr style="position:sticky;top:0;background:#fff;z-index:1">
+          <th style="text-align:left;padding:6px">School</th><th style="text-align:left;padding:6px">Group</th>
+          <th style="padding:6px">Interns' miles</th><th style="padding:6px">Interns' minutes</th>
+          ${sp.map(x => `<th style="padding:6px">Your drive from ${esc(x.name)} (min)</th>`).join("")}</tr></thead>
+        <tbody>${list.map(x => `<tr data-id="${x.id}" data-n="${attr(x.name.toLowerCase())}" data-a="${x.active?1:0}" style="border-top:1px solid var(--line,#eee);${shown(x)?"":"display:none"}">
+          <td style="padding:4px 6px">${esc(x.name)}<div class="sm2">${esc(x.address||"")}</div></td>
+          <td style="padding:4px 6px"><select class="in bt_g" style="min-width:140px">${selectOpts(groupOptions(), schGroupId(x.id)||"", "No group")}</select></td>
+          <td style="padding:4px 6px"><input class="in bt_mi" type="number" step="0.1" min="0" value="${x.distanceMiles||""}" placeholder="0" style="width:80px"></td>
+          <td style="padding:4px 6px"><input class="in bt_dm" type="number" min="0" value="${x.driveMinutes||""}" placeholder="0" style="width:80px"></td>
+          ${sp.map(y => `<td style="padding:4px 6px"><input class="in bt_my" data-sp="${y.id}" type="number" min="0" value="${attr((x.myDrive||{})[y.id] ?? "")}" placeholder="—" style="width:80px"></td>`).join("")}
+        </tr>`).join("")}</tbody></table></div>
+      <p class="hint">Need another starting point (e.g. Edgewood High)? Add it under Observations → Auto-schedule → Planning settings, then reopen this table.</p>`,
+    foot:`<button class="btn" onclick="exportCSV('schools')">Export CSV</button>
+          <div class="fill"></div><button class="btn" onclick="closeModal()">Cancel</button>
+          <button class="btn pri" id="btSave">Save all</button>`,
+    after(){ $("#btSave").onclick = () => {
+      let n = 0;
+      document.querySelectorAll("#bt_tbl tbody tr").forEach(r => {
+        const x = sch(r.dataset.id); if(!x) return;
+        const before = JSON.stringify([x.groupId||"", x.distanceMiles, x.driveMinutes, x.myDrive||{}]);
+        x.groupId = r.querySelector(".bt_g").value;
+        x.distanceMiles = +r.querySelector(".bt_mi").value || 0;
+        x.driveMinutes = +r.querySelector(".bt_dm").value || 0;
+        const md = Object.assign({}, x.myDrive||{});
+        r.querySelectorAll(".bt_my").forEach(i => { if(i.value.trim() === "") delete md[i.dataset.sp]; else md[i.dataset.sp] = +i.value; });
+        x.myDrive = md;
+        if(JSON.stringify([x.groupId||"", x.distanceMiles, x.driveMinutes, x.myDrive]) !== before) n++;
+      });
+      saveDB(); closeAllModals(); render(); toast(n ? n+" school"+(n===1?"":"s")+" updated." : "No changes.");
+    };}});
 }
 function editSchool(id){
   const s = id ? sch(id) : {name:"",level:"Elementary",address:"",contactName:"",contactEmail:"",phone:"",
@@ -3544,6 +3590,12 @@ function autoBuild(){
 }
 function autoAddStart(){ autoRead(); startPoints().push({id:uid("sp"), name:"New starting point"}); saveDB(true); autoRedraw(); }
 function autoRemoveStart(id){ autoRead();
+  const n = schools().filter(x => x.myDrive && x.myDrive[id] !== undefined).length;
+  if(n && !window.__spOk){ window.__spOk = id;
+    toast("Removing “"+startName(id)+"” also clears your drive times from it at "+n+" school"+(n===1?"":"s")+". Click Remove again to confirm.", true);
+    setTimeout(() => { if(window.__spOk === id) window.__spOk = null; }, 6000); return; }
+  if(window.__spOk && window.__spOk !== id){ window.__spOk = null; return autoRemoveStart(id); }
+  window.__spOk = null;
   DB.settings.startPoints = startPoints().filter(x => x.id !== id);
   Object.keys(autoSettings().startByDay).forEach(d => { if(autoSettings().startByDay[d] === id) delete autoSettings().startByDay[d]; });
   schools().forEach(x => { if(x.myDrive) delete x.myDrive[id]; });
@@ -4318,11 +4370,12 @@ function exportCSV(what){
         hoursRequired(s.id), hoursDone(s.id), hoursRemaining(s.id), attendanceRate(s.id)??"", obsDone(s.id),
         s.parentName,s.parentEmail,s.parentPhone,s.schoolNurse||"",s.notes]; });
   } else if(what === "schools"){
-    head = ["School","Level","Group","Address","Contact","Contact email","Phone","Distance (mi)","Drive (min)",
+    head = ["School","Level","Group","Address","Contact","Contact email","Phone","Interns' distance (mi)","Interns' travel (min)",
       "Placements offered","Teachers","Filled","Open seats","Active","Notes"];
     rows = schools().map(s => [s.name,s.level,grpName(schGroupId(s.id)),s.address,s.contactName,s.contactEmail,s.phone,s.distanceMiles,
       s.driveMinutes,s.capacity,teachers().filter(t=>t.schoolId===s.id).length,schoolFilled(s.id),
-      schoolCapacity(s.id),s.active?"yes":"no",s.notes]);
+      schoolCapacity(s.id),s.active?"yes":"no",s.notes].concat(startPoints().map(x => (s.myDrive||{})[x.id] ?? "")));
+    head = head.concat(startPoints().map(x => "Your drive from "+x.name+" (min)"));
   } else if(what === "teachers"){
     head = ["Teacher","Email","School","Grade","Content area","Days","Preferred interns","Maximum","Assigned",
       "Special educator","Program","TAM site","Notes"];
