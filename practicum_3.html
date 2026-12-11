@@ -2570,7 +2570,14 @@ function previewSchedules(){
    Columns: School, then a Miles and a Drive Time column for each high school
    interns leave from ("Harford Tech Miles", "Harford Tech Drive Time",
    "Edgewood HS Miles"…). A blank cell leaves what's already in the app. */
-function travelNum(v){ v = String(v == null ? "" : v).trim(); if(v === "") return ""; const n = parseFloat(v.replace(/[^0-9.]/g,"")); return isNaN(n) ? "" : n; }
+/* "12" → 12, "4.8 mi" → 4.8, and a range like "2–3" or "15 to 18" → the larger
+   number, so planning never assumes the shorter trip. Digits are never run together. */
+function travelNum(v){
+  v = String(v == null ? "" : v).trim(); if(v === "") return "";
+  const nums = (v.match(/\d+(?:\.\d+)?|\.\d+/g) || []).map(Number).filter(n => !isNaN(n));
+  return nums.length ? Math.max(...nums) : "";
+}
+const isTravelRange = v => (String(v == null ? "" : v).match(/\d+(?:\.\d+)?|\.\d+/g) || []).length > 1;
 function mapTravel(text){
   text = (text||"").trim();
   if(!text) return {origins:[], rows:[], unmatched:[], error:""};
@@ -2593,7 +2600,8 @@ function mapTravel(text){
   const out = [], unmatched = [];
   rows.slice(1).forEach(r => {
     const name = String(r[schoolCol]||"").trim(); if(!name) return;
-    const vals = origins.map(o => ({miles: o.miles >= 0 ? travelNum(r[o.miles]) : "", minutes: o.minutes >= 0 ? travelNum(r[o.minutes]) : ""}));
+    const vals = origins.map(o => ({miles: o.miles >= 0 ? travelNum(r[o.miles]) : "", minutes: o.minutes >= 0 ? travelNum(r[o.minutes]) : "",
+      raw: [o.miles >= 0 ? r[o.miles] : "", o.minutes >= 0 ? r[o.minutes] : ""].filter(isTravelRange).map(x => String(x).trim())}));
     if(vals.every(v => v.miles === "" && v.minutes === "")) return;
     const sc = matchSchedSchool(name);
     (sc ? out : unmatched).push({name, school:sc, vals});
@@ -2651,7 +2659,8 @@ function previewTravel(){
   const res = mapTravel($("#trText").value);
   const box = $("#trPreview");
   if(!res.rows.length && !res.unmatched.length){ box.innerHTML = `<p class="hint">${esc(res.error || "Waiting for a header row and at least one row.")}</p>`; return; }
-  const cell = v => v.miles === "" && v.minutes === "" ? `<span class="sm2">—</span>` : `${v.miles===""?"—":v.miles} mi · ${v.minutes===""?"—":v.minutes} min`;
+  const cell = v => v.miles === "" && v.minutes === "" ? `<span class="sm2">—</span>` : `${v.miles===""?"—":v.miles} mi · ${v.minutes===""?"—":v.minutes} min`+
+    (v.raw && v.raw.length ? `<div class="sm2">range in the file: ${v.raw.map(esc).join(", ")} — using the larger number</div>` : "");
   box.innerHTML = `<p class="hint">Leaves from: ${res.origins.map(o => `<b>${esc(o.name)}</b>${o.homeId?"":" (new)"}`).join(", ")} · ${res.rows.length} school${res.rows.length===1?"":"s"} matched${res.unmatched.length?` · ${res.unmatched.length} not in the app`:""}.</p>
     ${res.unmatched.length?`<div class="card" style="margin:0 0 10px;border-color:${$("#trAdd").checked?"var(--line)":"var(--brick)"}"><b ${$("#trAdd").checked?"":`style="color:var(--brick)"`}>${$("#trAdd").checked?"Will be added":"Not found in the app — skipped unless you tick the box above"}</b>
       <div style="font-size:13px;margin-top:4px">${res.unmatched.map(u => esc(u.name)).join(" · ")}</div></div>`:""}
