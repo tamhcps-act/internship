@@ -1581,6 +1581,7 @@ RENDER.students = function(){
       <button class="btn" onclick="importStudents()">Import a roster</button>
       <button class="btn" onclick="importTAMRoster()">Import TAM spreadsheet</button>
       <button class="btn" onclick="importSchedules()">Import student schedules</button>
+      ${homeSchools().length?`<button class="btn" onclick="setLeavesFrom()">Where interns leave from</button>`:""}
       <button class="btn" onclick="exportCSV('students')">Export CSV</button>
       <button class="btn pri" onclick="editStudent()">Add a student</button>
     </div>
@@ -1684,6 +1685,7 @@ function studentOverview(s,p){
             (s.secondContent||[]).length?`<div class="sm2">Also open to ${esc(s.secondContent.join(", "))}</div>`:""}</dd>
           ${s.teacherRequest?`<dt>Requested teacher</dt><dd>${esc(s.teacherRequest)}</dd>`:""}
           ${s.tamTeacher?`<dt>TAM teacher</dt><dd>${esc(s.tamTeacher)}</dd>`:""}
+          ${homeSchools().length?`<dt>Leaves from</dt><dd>${esc(homeName(s.homeSchoolId)||"—")}${p && travelFrom(sch(p.schoolId), s.homeSchoolId)?`<div class="sm2">${(t => t.miles+" mi · "+t.minutes+" min to "+esc(schName(p.schoolId)))(internTravel(sch(p.schoolId), s))}</div>`:""}</dd>`:""}
           <dt>Transportation</dt><dd>${esc(s.transport||"—")}${s.transportNotes?`<div class="sm2">${esc(s.transportNotes)}</div>`:""}</dd>
           <dt>Parent / guardian</dt><dd>${esc(s.parentName||"—")}${s.parentEmail?`<div class="sm2"><a href="mailto:${attr(s.parentEmail)}">${esc(s.parentEmail)}</a> · ${esc(s.parentPhone||"")}</div>`:""}</dd>
           ${s.schoolNurse?`<dt>School nurse</dt><dd>${esc(s.schoolNurse)}</dd>`:""}
@@ -1852,6 +1854,8 @@ function editStudent(id){
       <div><label class="f">Requested teacher</label><input class="in" id="f_treq" value="${attr(s.teacherRequest||"")}"></div>
       <div><label class="f">TAM teacher</label><input class="in" id="f_tamt" value="${attr(s.tamTeacher||"")}"></div>
       <div><label class="f">Transportation</label><select class="in" id="f_tr">${selectOpts(TRANSPORT,s.transport)}</select></div>
+      ${homeSchools().length?`<div><label class="f">Leaves from (high school)</label><select class="in" id="f_home">${selectOpts(homeSchools().map(h=>({v:h.id,l:h.name})), s.homeSchoolId||"", "Not set")}</select>
+        <div class="hint">Picks which travel times apply to this intern.</div></div>`:""}
       <div><label class="f">Status</label><select class="in" id="f_status">${selectOpts(STU_STATUS,s.status)}</select></div>
       <div class="full"><label class="f">Transportation notes</label>
         <input class="in" id="f_trn" value="${attr(s.transportNotes)}" placeholder="e.g. Cannot leave campus before 1:30 PM">
@@ -1884,6 +1888,7 @@ function editStudent(id){
         parentName:val("f_pn"), parentEmail:val("f_pe"), parentPhone:val("f_pp"),
         schoolNurse:val("f_nurse"), notes:val("f_notes")
       };
+      if(document.getElementById("f_home")) rec.homeSchoolId = val("f_home");
       if(id){ Object.assign(stu(id), rec); }
       else { DB.students.push(Object.assign({id:uid("s"), programId:P(), createdAt:today()}, rec)); }
       saveDB(); closeModal(); render(); toast(id ? "Student updated." : "Student added.");
@@ -2421,7 +2426,8 @@ function matchSchedSchool(text){
   const all = schools();
   const exact = all.filter(s => schedNorm(s.name) === t);
   if(exact.length === 1) return exact[0];
-  const starts = all.filter(s => schedNorm(s.name).startsWith(t) && t.length >= 4);
+  const starts = all.filter(s => { const n = schedNorm(s.name);
+    return (n.startsWith(t) && t.length >= 4) || (t.startsWith(n) && n.length >= 8); });
   if(starts.length === 1) return starts[0];
   const words = n => String(n).replace(/[^A-Za-z ]/g," ").split(/\s+/).filter(Boolean);
   const initials = n => words(n).map(w => w[0].toLowerCase()).join("");
@@ -2560,6 +2566,124 @@ function previewSchedules(){
       <td>${p && !["Completed","Declined"].includes(p.status) ? esc(tchName(p.teacherId)) : `<span class="sm2">not placed</span>`}</td></tr>`; }).join("")}</tbody></table></div>`;
 }
 
+/* ------------------------------------------------ travel time import
+   Columns: School, then a Miles and a Drive Time column for each high school
+   interns leave from ("Harford Tech Miles", "Harford Tech Drive Time",
+   "Edgewood HS Miles"…). A blank cell leaves what's already in the app. */
+function travelNum(v){ v = String(v == null ? "" : v).trim(); if(v === "") return ""; const n = parseFloat(v.replace(/[^0-9.]/g,"")); return isNaN(n) ? "" : n; }
+function mapTravel(text){
+  text = (text||"").trim();
+  if(!text) return {origins:[], rows:[], unmatched:[], error:""};
+  if(text.includes("\t") && !text.includes(",")) text = text.split("\n").map(l => l.split("\t").join(",")).join("\n");
+  const rows = parseCSV(text);
+  if(rows.length < 2) return {origins:[], rows:[], unmatched:[], error:"Add a header row and at least one data row."};
+  const head = rows[0].map(h => String(h||"").trim());
+  const schoolCol = head.findIndex(h => /^(school|school name|partnering school|placement school)$/i.test(h));
+  if(schoolCol < 0) return {origins:[], rows:[], unmatched:[], error:"The first row needs a School column."};
+  const origins = [];
+  const originFor = name => { name = name.trim(); let o = origins.find(x => schedNorm(x.name) === schedNorm(name));
+    if(!o){ o = {name, miles:-1, minutes:-1}; origins.push(o); } return o; };
+  head.forEach((h,i) => {
+    let m;
+    if((m = h.match(/^(.+?)\s*[-–(]?\s*(miles|mileage|mi|distance)\)?$/i))) originFor(m[1]).miles = i;
+    else if((m = h.match(/^(.+?)\s*[-–(]?\s*(drive time|drive minutes|drive|travel time|time|minutes|mins|min)\)?$/i))) originFor(m[1]).minutes = i;
+  });
+  if(!origins.length) return {origins:[], rows:[], unmatched:[], error:"Couldn't find any “… Miles” or “… Drive Time” columns."};
+  origins.forEach(o => { const h = homeSchools().find(x => schedNorm(x.name) === schedNorm(o.name)); o.homeId = h ? h.id : null; });
+  const out = [], unmatched = [];
+  rows.slice(1).forEach(r => {
+    const name = String(r[schoolCol]||"").trim(); if(!name) return;
+    const vals = origins.map(o => ({miles: o.miles >= 0 ? travelNum(r[o.miles]) : "", minutes: o.minutes >= 0 ? travelNum(r[o.minutes]) : ""}));
+    if(vals.every(v => v.miles === "" && v.minutes === "")) return;
+    const sc = matchSchedSchool(name);
+    (sc ? out : unmatched).push({name, school:sc, vals});
+  });
+  return {origins, rows:out, unmatched, error: out.length || unmatched.length ? "" : "No rows with travel numbers."};
+}
+function importTravel(){
+  openModal({title:"Import travel times", wide:true,
+    body:`<p style="margin-top:0;font-size:13px">Choose the Excel (.xlsx) or CSV file, or paste it. The first row needs a <b>School</b> column, then a <b>Miles</b> and a <b>Drive Time</b> column for each high school interns leave from — for example <span class="mono">Harford Tech Miles, Harford Tech Drive Time, Edgewood HS Miles, Edgewood HS Drive Time</span>.</p>
+      <p class="hint" style="margin-top:0">Each high school in the headers becomes a “leaves from” choice on the student record. A blank cell keeps what's already in the app.</p>
+      <input type="file" accept=".csv,.txt,.tsv,.xlsx" id="trFile" style="margin-bottom:10px">
+      <textarea class="in" id="trText" style="min-height:110px" placeholder="School,Harford Tech Miles,Harford Tech Drive Time,Edgewood HS Miles,Edgewood HS Drive Time"></textarea>
+      <label style="display:flex;gap:8px;align-items:flex-start;margin:10px 0;font-size:13px"><input type="checkbox" id="trAdd">
+        <span>Add schools that aren't in the app yet (as inactive, so the matcher won't suggest them until you turn them on)</span></label>
+      <div id="trPreview"></div>`,
+    foot:`<div class="fill"></div><button class="btn" onclick="closeModal()">Cancel</button>
+          <button class="btn pri" id="trGo">Import</button>`,
+    after(){
+      $("#trFile").onchange = e => { const f = e.target.files[0]; if(!f) return;
+        loadSpreadsheetFile(f, text => { $("#trText").value = text; previewTravel(); }); };
+      $("#trText").oninput = previewTravel;
+      $("#trAdd").onchange = previewTravel;
+      $("#trGo").onclick = () => {
+        const res = mapTravel($("#trText").value);
+        const add = $("#trAdd").checked;
+        if(!res.rows.length && !(add && res.unmatched.length)) return toast(res.error || "No rows matched a school — check the preview.", true);
+        let newHomes = 0, updated = 0, added = 0;
+        res.origins.forEach(o => { if(!o.homeId){ const h = {id:uid("hs"), name:o.name}; homeSchools().push(h); o.homeId = h.id; newHomes++; } });
+        const list = res.rows.slice();
+        if(add) res.unmatched.forEach(u => {
+          const s = {id:uid("sch"), programId:P(), name:u.name, level:/middle/i.test(u.name)?"Middle":/high/i.test(u.name)?"High":"Elementary",
+            address:"", contactName:"", contactEmail:"", phone:"", admins:[], distanceMiles:0, driveMinutes:0,
+            capacity:0, notes:"", active:false};
+          DB.schools.push(s); added++; list.push({school:s, vals:u.vals});
+        });
+        list.forEach(row => {
+          const s = row.school; s.travel = s.travel || {};
+          const before = JSON.stringify(s.travel);
+          res.origins.forEach((o,i) => { const v = row.vals[i]; if(v.miles === "" && v.minutes === "") return;
+            const cur = Object.assign({miles:"", minutes:""}, s.travel[o.homeId]||{});
+            if(v.miles !== "") cur.miles = v.miles;
+            if(v.minutes !== "") cur.minutes = v.minutes;
+            s.travel[o.homeId] = cur; });
+          if(JSON.stringify(s.travel) !== before) updated++;
+        });
+        saveDB(); closeModal(); render();
+        toast(updated+" school"+(updated===1?"":"s")+" updated"+(added?" · "+added+" added":"")+
+          (newHomes?" · "+newHomes+" high school"+(newHomes===1?"":"s")+" set up":"")+
+          (!add && res.unmatched.length?" · "+res.unmatched.length+" not found":"")+".");
+        if(students().some(s => s.status !== "Withdrawn" && !homeName(s.homeSchoolId))) setLeavesFrom();
+      };
+    }});
+}
+function previewTravel(){
+  const res = mapTravel($("#trText").value);
+  const box = $("#trPreview");
+  if(!res.rows.length && !res.unmatched.length){ box.innerHTML = `<p class="hint">${esc(res.error || "Waiting for a header row and at least one row.")}</p>`; return; }
+  const cell = v => v.miles === "" && v.minutes === "" ? `<span class="sm2">—</span>` : `${v.miles===""?"—":v.miles} mi · ${v.minutes===""?"—":v.minutes} min`;
+  box.innerHTML = `<p class="hint">Leaves from: ${res.origins.map(o => `<b>${esc(o.name)}</b>${o.homeId?"":" (new)"}`).join(", ")} · ${res.rows.length} school${res.rows.length===1?"":"s"} matched${res.unmatched.length?` · ${res.unmatched.length} not in the app`:""}.</p>
+    ${res.unmatched.length?`<div class="card" style="margin:0 0 10px;border-color:${$("#trAdd").checked?"var(--line)":"var(--brick)"}"><b ${$("#trAdd").checked?"":`style="color:var(--brick)"`}>${$("#trAdd").checked?"Will be added":"Not found in the app — skipped unless you tick the box above"}</b>
+      <div style="font-size:13px;margin-top:4px">${res.unmatched.map(u => esc(u.name)).join(" · ")}</div></div>`:""}
+    <div class="tablewrap" style="max-height:260px"><table><thead><tr><th>In the file</th><th>School in the app</th>${res.origins.map(o => `<th>From ${esc(o.name)}</th>`).join("")}</tr></thead>
+    <tbody>${res.rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.school.name)}</td>${r.vals.map(v => `<td>${cell(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+/* one screen to say which high school each intern leaves from */
+function setLeavesFrom(){
+  const hs = homeSchools();
+  if(!hs.length) return toast("Import travel times first — that sets up the high schools.", true);
+  const list = students().filter(s => s.status !== "Withdrawn").sort((a,b) => (a.last+a.first).localeCompare(b.last+b.first));
+  const opts = sel => selectOpts(hs.map(h => ({v:h.id, l:h.name})), sel||"", "Not set");
+  openModal({title:"Where interns leave from", wide:true,
+    body:`<p class="sub" style="margin-top:0">Pick the high school each intern travels from. The matcher, the school pages and the family emails then use that school's miles and drive time.</p>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+        <span style="font-size:13px">Set every “Not set” row to</span><select class="in" id="lf_all" style="max-width:220px">${opts("")}</select>
+        <button class="btn sm" onclick="const v=val('lf_all');if(v)document.querySelectorAll('.lf_s').forEach(s=>{if(!s.value)s.value=v;})">Fill blanks</button></div>
+      <div style="overflow:auto;max-height:58vh"><table class="tbl" style="width:100%;border-collapse:collapse;font-size:13px">
+        <thead><tr style="position:sticky;top:0;background:#fff"><th style="text-align:left;padding:6px">Student</th><th style="text-align:left;padding:6px">TAM teacher</th><th style="text-align:left;padding:6px">Placement</th><th style="text-align:left;padding:6px">Leaves from</th></tr></thead>
+        <tbody>${list.map(s => { const p = activePlacement(s.id); return `<tr style="border-top:1px solid var(--line,#eee)">
+          <td style="padding:4px 6px">${esc(s.first+" "+s.last)}<div class="sm2">Grade ${esc(s.grade)}</div></td>
+          <td style="padding:4px 6px">${esc(s.tamTeacher||"—")}</td>
+          <td style="padding:4px 6px">${p?esc(schName(p.schoolId)):`<span class="sm2">not placed</span>`}</td>
+          <td style="padding:4px 6px"><select class="in lf_s" data-id="${s.id}" style="min-width:170px">${opts(s.homeSchoolId)}</select></td></tr>`; }).join("")}</tbody></table></div>`,
+    foot:`<div class="fill"></div><button class="btn" onclick="closeModal()">Later</button><button class="btn pri" id="lfSave">Save</button>`,
+    after(){ $("#lfSave").onclick = () => {
+      let n = 0;
+      document.querySelectorAll(".lf_s").forEach(el => { const s = stu(el.dataset.id); if(s && (s.homeSchoolId||"") !== el.value){ s.homeSchoolId = el.value; n++; } });
+      saveDB(); closeModal(); render(); toast(n ? n+" student"+(n===1?"":"s")+" updated." : "No changes.");
+    };}});
+}
+
 /* =========================================================================
    Schools
    ========================================================================= */
@@ -2575,6 +2699,7 @@ RENDER.schools = function(){
   <div class="phead">
     <div><h1>Schools</h1><p>Partner buildings, their contacts, and how much room each one has left.</p></div>
     <div class="sp"><button class="btn" onclick="exportCSV('schools')">Export CSV</button>
+      <button class="btn" onclick="importTravel()">Import travel times</button>
       <button class="btn" onclick="bulkTravel()">Quick-edit travel & groups</button>
       <button class="btn pri" onclick="editSchool()">Add a school</button></div>
   </div>
@@ -2599,7 +2724,7 @@ RENDER.schools = function(){
         cells:[`<span class="nm">${esc(s.name)}</span><div class="sm2">${esc(s.address)}</div>`,
           esc(s.level), schGroupId(s.id)?esc(grpName(schGroupId(s.id))):`<span class="sm2">—</span>`,
           `${esc(s.contactName)}<div class="sm2">${esc(s.contactEmail)}</div>`,
-          `${s.distanceMiles} mi<div class="sm2">${s.driveMinutes} min</div>`, String(tt), String(schoolFilled(s.id)),
+          travelLines(s) ? travelLines(s,"<br>").split("<br>").map(esc).join("<br>") : `${s.distanceMiles} mi<div class="sm2">${s.driveMinutes} min</div>`, String(tt), String(schoolFilled(s.id)),
           open ? `<span class="tag t-sage">${open}</span>` : `<span class="tag t-slate">full</span>`,
           s.active ? `<span class="tag t-sage">Active</span>` : `<span class="tag t-slate">Inactive</span>`]};
     }),
@@ -2627,7 +2752,7 @@ function openSchool(id){
             <dt>Main contact</dt><dd>${esc(s.contactName)}<div class="sm2"><a href="mailto:${attr(s.contactEmail)}">${esc(s.contactEmail)}</a></div></dd>
             <dt>Phone</dt><dd>${esc(s.phone||"—")}</dd>
             <dt>Administrators</dt><dd>${(s.admins||[]).map(a => `${esc(a.name)} <span class="sm2">${esc(a.role||"")} · ${esc(a.email)}</span>`).join("<br>")||"—"}</dd>
-            <dt>Intern travel</dt><dd>${s.distanceMiles} miles · about ${s.driveMinutes} minutes from their high school</dd>
+            <dt>Intern travel</dt><dd>${travelLines(s) ? travelLines(s,"<br>").split("<br>").map(esc).join("<br>") : s.distanceMiles+" miles · about "+s.driveMinutes+" minutes from their high school"}</dd>
             <dt>Your drive</dt><dd>${startPoints().map(x => { const d = myDrive(id, x.id); return d.est ? "" : esc(x.name)+": "+d.min+" min"; }).filter(Boolean).join(" · ") || "—"}</dd>
             <dt>Group</dt><dd>${schGroupId(id) ? esc(grpName(schGroupId(id)))+` <span class="sm2">· with ${groupSchools(schGroupId(id)).filter(x=>x.id!==id).map(x=>esc(x.name)).join(", ")||"no other schools"}</span>` : "—"}</dd>
             <dt>Placements offered</dt><dd>${s.capacity}</dd>
@@ -2694,31 +2819,41 @@ function bulkTravel(){
       <table class="tbl" id="bt_tbl" style="width:100%;border-collapse:collapse;font-size:13px">
         <thead><tr style="position:sticky;top:0;background:#fff;z-index:1">
           <th style="text-align:left;padding:6px">School</th><th style="text-align:left;padding:6px">Group</th>
-          <th style="padding:6px">Interns' miles</th><th style="padding:6px">Interns' minutes</th>
+          ${homeSchools().map(h => `<th style="padding:6px">Miles from ${esc(h.name)}</th><th style="padding:6px">Minutes from ${esc(h.name)}</th>`).join("")}
+          <th style="padding:6px">${homeSchools().length?"Default miles":"Interns' miles"}</th><th style="padding:6px">${homeSchools().length?"Default minutes":"Interns' minutes"}</th>
           ${sp.map(x => `<th style="padding:6px">Your drive from ${esc(x.name)} (min)</th>`).join("")}</tr></thead>
         <tbody>${list.map(x => `<tr data-id="${x.id}" data-n="${attr(x.name.toLowerCase())}" data-a="${x.active?1:0}" style="border-top:1px solid var(--line,#eee);${shown(x)?"":"display:none"}">
           <td style="padding:4px 6px">${esc(x.name)}<div class="sm2">${esc(x.address||"")}</div></td>
           <td style="padding:4px 6px"><select class="in bt_g" style="min-width:140px">${selectOpts(groupOptions(), schGroupId(x.id)||"", "No group")}</select></td>
+          ${homeSchools().map(h => { const t = (x.travel||{})[h.id] || {}; return `<td style="padding:4px 6px"><input class="in bt_hm" data-h="${h.id}" type="number" step="0.1" min="0" value="${attr(t.miles ?? "")}" placeholder="—" style="width:70px"></td>
+            <td style="padding:4px 6px"><input class="in bt_ht" data-h="${h.id}" type="number" min="0" value="${attr(t.minutes ?? "")}" placeholder="—" style="width:70px"></td>`; }).join("")}
           <td style="padding:4px 6px"><input class="in bt_mi" type="number" step="0.1" min="0" value="${x.distanceMiles||""}" placeholder="0" style="width:80px"></td>
           <td style="padding:4px 6px"><input class="in bt_dm" type="number" min="0" value="${x.driveMinutes||""}" placeholder="0" style="width:80px"></td>
           ${sp.map(y => `<td style="padding:4px 6px"><input class="in bt_my" data-sp="${y.id}" type="number" min="0" value="${attr((x.myDrive||{})[y.id] ?? "")}" placeholder="—" style="width:80px"></td>`).join("")}
         </tr>`).join("")}</tbody></table></div>
       <p class="hint">Need another starting point (e.g. Edgewood High)? Add it under Observations → Auto-schedule → Planning settings, then reopen this table.</p>`,
     foot:`<button class="btn" onclick="exportCSV('schools')">Export CSV</button>
+          <button class="btn" onclick="importTravel()">Import travel times</button>
           <div class="fill"></div><button class="btn" onclick="closeModal()">Cancel</button>
           <button class="btn pri" id="btSave">Save all</button>`,
     after(){ $("#btSave").onclick = () => {
       let n = 0;
       document.querySelectorAll("#bt_tbl tbody tr").forEach(r => {
         const x = sch(r.dataset.id); if(!x) return;
-        const before = JSON.stringify([x.groupId||"", x.distanceMiles, x.driveMinutes, x.myDrive||{}]);
+        const before = JSON.stringify([x.groupId||"", x.distanceMiles, x.driveMinutes, x.myDrive||{}, x.travel||{}]);
+        const tr = Object.assign({}, x.travel||{});
+        homeSchools().forEach(h => { const mi = r.querySelector('.bt_hm[data-h="'+h.id+'"]'), mn = r.querySelector('.bt_ht[data-h="'+h.id+'"]');
+          if(!mi || !mn) return;
+          if(mi.value.trim() === "" && mn.value.trim() === "") delete tr[h.id];
+          else tr[h.id] = {miles: mi.value.trim()===""?"":+mi.value, minutes: mn.value.trim()===""?"":+mn.value}; });
+        x.travel = tr;
         x.groupId = r.querySelector(".bt_g").value;
         x.distanceMiles = +r.querySelector(".bt_mi").value || 0;
         x.driveMinutes = +r.querySelector(".bt_dm").value || 0;
         const md = Object.assign({}, x.myDrive||{});
         r.querySelectorAll(".bt_my").forEach(i => { if(i.value.trim() === "") delete md[i.dataset.sp]; else md[i.dataset.sp] = +i.value; });
         x.myDrive = md;
-        if(JSON.stringify([x.groupId||"", x.distanceMiles, x.driveMinutes, x.myDrive]) !== before) n++;
+        if(JSON.stringify([x.groupId||"", x.distanceMiles, x.driveMinutes, x.myDrive, x.travel]) !== before) n++;
       });
       saveDB(); closeAllModals(); render(); toast(n ? n+" school"+(n===1?"":"s")+" updated." : "No changes.");
     };}});
@@ -2741,8 +2876,13 @@ function editSchool(id){
         [{v:"yes",l:"Yes — accepting interns"},{v:"no",l:"No — paused"}], s.active?"yes":"no")}</select></div>
       <div><label class="f">Group (for planning visits)</label><select class="in" id="f_grp">${selectOpts(groupOptions(), schGroupId(id)||"", "No group")}</select>
         ${schoolGroups().length?"":`<div class="hint">Create groups in Settings → School groups.</div>`}</div>
-      <div><label class="f">Interns' distance from their high school (miles)</label><input class="in" id="f_mi" type="number" step="0.1" value="${s.distanceMiles}"></div>
-      <div><label class="f">Interns' travel time from their high school (minutes)</label><input class="in" id="f_dm" type="number" value="${s.driveMinutes}">
+      ${homeSchools().length ? `<fieldset class="fieldset full"><legend>Interns' travel from their high school</legend>
+        <div class="fgrid">${homeSchools().map(h => { const t = (s.travel||{})[h.id] || {}; return `
+          <div><label class="f">Miles from ${esc(h.name)}</label><input class="in f_hm" data-h="${h.id}" type="number" step="0.1" min="0" placeholder="not set" value="${attr(t.miles ?? "")}"></div>
+          <div><label class="f">Minutes from ${esc(h.name)}</label><input class="in f_ht" data-h="${h.id}" type="number" min="0" placeholder="not set" value="${attr(t.minutes ?? "")}"></div>`; }).join("")}</div>
+        <div class="hint">Each intern uses the times from the high school they leave from (set on the student's record).</div></fieldset>` : ""}
+      <div><label class="f">${homeSchools().length?"Default distance, when a student's high school isn't set (miles)":"Interns' distance from their high school (miles)"}</label><input class="in" id="f_mi" type="number" step="0.1" value="${s.distanceMiles}"></div>
+      <div><label class="f">${homeSchools().length?"Default travel time (minutes)":"Interns' travel time from their high school (minutes)"}</label><input class="in" id="f_dm" type="number" value="${s.driveMinutes}">
         <div class="hint">Used for transportation checks and family emails.</div></div>
       <fieldset class="fieldset full"><legend>Your drive time to this school, for planning observations (minutes)</legend>
         <div class="fgrid">${startPoints().map(x => `<div><label class="f">From ${esc(x.name)}</label>
@@ -2773,6 +2913,12 @@ function editSchool(id){
         distanceMiles:+val("f_mi")||0, driveMinutes:+val("f_dm")||0, capacity:+val("f_cap")||0,
         admins, notes:val("f_notes"), groupId:val("f_grp"),
         myDrive: Object.fromEntries([...document.querySelectorAll(".f_my")].filter(i => i.value.trim() !== "").map(i => [i.dataset.sp, +i.value]))};
+      const tr = Object.assign({}, (id && sch(id).travel) || {});
+      homeSchools().forEach(h => { const mi = document.querySelector('.f_hm[data-h="'+h.id+'"]'), mn = document.querySelector('.f_ht[data-h="'+h.id+'"]');
+        if(!mi || !mn) return;
+        if(mi.value.trim() === "" && mn.value.trim() === "") delete tr[h.id];
+        else tr[h.id] = {miles: mi.value.trim()===""?"":+mi.value, minutes: mn.value.trim()===""?"":+mn.value}; });
+      rec.travel = tr;
       if(id) Object.assign(sch(id), rec);
       else DB.schools.push(Object.assign({id:uid("sch"), programId:P()}, rec));
       saveDB(); closeAllModals(); render(); toast(id?"School updated.":"School added.");
@@ -2928,18 +3074,42 @@ function bandFor(grade){
   if(["6","7","8"].includes(g)) return "Middle (6–8)";
   return "High (9–12)";
 }
+/* The high schools interns leave from (Harford Tech, Edgewood…). Each partner
+   school can store the interns' miles and minutes from each of them in
+   school.travel = {homeId:{miles, minutes}}; a student's homeSchoolId says
+   which one applies. distanceMiles/driveMinutes stay as the fallback. */
+function homeSchools(){ return DB.settings.homeSchools = DB.settings.homeSchools || []; }
+const homeName = id => (homeSchools().find(h => h.id === id) || {}).name || "";
+function travelFrom(school, homeId){
+  const t = school && homeId && school.travel && school.travel[homeId];
+  return t && (t.miles !== "" && t.miles != null || t.minutes !== "" && t.minutes != null) ? t : null;
+}
+function internTravel(school, student){
+  if(!school) return {miles:0, minutes:0, from:"", set:false, missing:false};
+  const hid = student && student.homeSchoolId;
+  const t = travelFrom(school, hid);
+  if(t) return {miles:+t.miles||0, minutes:+t.minutes||0, from:homeName(hid), set:true, missing:false};
+  return {miles:+school.distanceMiles||0, minutes:+school.driveMinutes||0, from:"", set:false, missing:!!(hid && homeName(hid))};
+}
+function travelLines(school, sep){
+  const parts = homeSchools().map(h => { const t = travelFrom(school, h.id);
+    return t ? h.name+": "+(t.miles===""||t.miles==null?"—":t.miles)+" mi · "+(t.minutes===""||t.minutes==null?"—":t.minutes)+" min" : ""; }).filter(Boolean);
+  return parts.length ? parts.join(sep||" · ") : "";
+}
 function transportRisk(student, school){
   const notes = (student.transportNotes||"").toLowerCase();
   const out = [];
   if(!school) return out;
-  if(["Needs assistance"].includes(student.transport) && school.distanceMiles > 0.5)
-    out.push("No transportation on file and this school is "+school.distanceMiles+" miles away.");
-  if(student.transport === "School bus" && school.distanceMiles > 1.5)
-    out.push("Bus rider — getting to a school "+school.distanceMiles+" miles off campus is a problem.");
-  if(student.transport === "Public transit" && school.distanceMiles > 4)
-    out.push("Relies on the city bus; "+school.distanceMiles+" miles is likely out of range.");
-  if(school.driveMinutes > 15)
-    out.push("About "+school.driveMinutes+" minutes each way — check it against the bell schedule.");
+  const tv = internTravel(school, student), fromTxt = tv.from ? " from "+tv.from : "";
+  if(tv.missing) out.push("No travel time from "+homeName(student.homeSchoolId)+" on file for this school.");
+  if(["Needs assistance"].includes(student.transport) && tv.miles > 0.5)
+    out.push("No transportation on file and this school is "+tv.miles+" miles away"+fromTxt+".");
+  if(student.transport === "School bus" && tv.miles > 1.5)
+    out.push("Bus rider — getting to a school "+tv.miles+" miles off campus"+fromTxt+" is a problem.");
+  if(student.transport === "Public transit" && tv.miles > 4)
+    out.push("Relies on the city bus; "+tv.miles+" miles"+fromTxt+" is likely out of range.");
+  if(tv.minutes > 15)
+    out.push("About "+tv.minutes+" minutes each way"+fromTxt+" — check it against the bell schedule.");
   if(/1:30|cannot leave|can't leave/.test(notes))
     out.push("Student note: “"+student.transportNotes+"”");
   return out;
@@ -2962,7 +3132,7 @@ function scoreMatch(student, teacher){
   if(teacherLoad(teacher.id) < teacher.preferredInterns) score += 5;
   if(!school || !school.active){ score -= 50; flags.push("School is not accepting interns this year."); }
   const risks = transportRisk(student, school);
-  if(!risks.length){ score += 14; why.push(school ? (school.distanceMiles === 0 ? "In-building — no travel at all." : school.distanceMiles+" miles from campus, no transportation conflict.") : ""); }
+  if(!risks.length){ const tv = internTravel(school, student); score += 14; why.push(school ? (tv.miles === 0 ? "In-building — no travel at all." : tv.miles+" miles from "+(tv.from||"campus")+", no transportation conflict.") : ""); }
   else { score -= 6 * risks.length; risks.forEach(r => flags.push(r)); }
   if((teacher.days||[]).length >= 2){ score += 8; why.push("Open to interns on "+teacher.days.join(", ")+"."); }
   else if((teacher.days||[]).length === 1){ score += 3; flags.push("Only available on "+teacher.days[0]+" — one long day would be needed to reach the hours."); }
@@ -4042,7 +4212,7 @@ function mergeFields(ctx){
     schoolLevel: sc ? sc.level : "",
     schoolPhone: sc ? sc.phone : "",
     schoolAdmins: sc ? (sc.admins||[]).map(a => a.name + (a.role?" ("+a.role+")":"") + (a.email?" "+a.email:"")).join("; ") : "",
-    schoolDistance: sc ? (sc.distanceMiles + " miles · about " + sc.driveMinutes + " minutes") : "",
+    schoolDistance: sc ? (() => { const tv = internTravel(sc, s); return tv.miles + " miles · about " + tv.minutes + " minutes" + (tv.from ? " from " + tv.from : ""); })() : "",
     schoolFilled: sc ? schoolFilled(sc.id) : "",
     schoolOpen: sc ? schoolCapacity(sc.id) : "",
     teacher: t ? t.name : "the partnering teacher",
@@ -4625,6 +4795,8 @@ function exportCSV(what){
       s.driveMinutes,s.capacity,teachers().filter(t=>t.schoolId===s.id).length,schoolFilled(s.id),
       schoolCapacity(s.id),s.active?"yes":"no",s.notes].concat(startPoints().map(x => (s.myDrive||{})[x.id] ?? "")));
     head = head.concat(startPoints().map(x => "Your drive from "+x.name+" (min)"));
+    homeSchools().forEach(h => { head.push(h.name+" Miles", h.name+" Drive Time");
+      rows.forEach((r,i) => { const t = (schools()[i].travel||{})[h.id] || {}; r.push(t.miles ?? "", t.minutes ?? ""); }); });
   } else if(what === "teachers"){
     head = ["Teacher","Email","School","Grade","Content area","Days","Preferred interns","Maximum","Assigned",
       "Special educator","Program","TAM site","Notes"];
