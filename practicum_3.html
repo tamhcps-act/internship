@@ -402,6 +402,22 @@ function fmtTime(t){
   h = h%12 || 12; return h+":"+m+" "+ap;
 }
 function timeRange(a,b){ return a&&b ? fmtTime(a)+"–"+fmtTime(b) : ""; }
+/* A placement can give some days their own times (p.dayTimes = {Fri:{start,end}}),
+   e.g. a student who stays later on Fridays. Every other day uses startTime/endTime. */
+function dayTimes(p, day){
+  const o = p && p.dayTimes && p.dayTimes[day];
+  return o && o.start && o.end ? o : {start:(p||{}).startTime, end:(p||{}).endTime};
+}
+function hasDayTimes(p){ return !!(p && p.dayTimes && (p.days||[]).some(d => p.dayTimes[d])); }
+/* "Mon, Wed 9:45 AM–2:45 PM · Fri 9:45 AM–2:00 PM" */
+function patternText(p){
+  if(!p) return "";
+  const groups = [];
+  (p.days||[]).forEach(d => { const t = dayTimes(p,d); const k = t.start+"|"+t.end;
+    const g = groups.find(x => x.k === k); if(g) g.days.push(d); else groups.push({k, t, days:[d]}); });
+  return groups.map(g => g.days.join(", ")+" · "+timeRange(g.t.start,g.t.end)).join("  /  ");
+}
+function patternTimes(p){ return hasDayTimes(p) ? patternText(p) : timeRange(p.startTime,p.endTime); }
 function minutesBetween(a,b){
   if(!a||!b) return 0;
   const A=a.split(":"), B=b.split(":");
@@ -1174,6 +1190,7 @@ function openQuickAdd(){
   openModal({title:"Add to the program", narrow:true,
     body:`<div class="list">
       <div class="row clk" onclick="closeModal();editStudent()"><div class="gr"><div class="ttl">Student</div><div class="mt">One record, or import a roster from CSV</div></div></div>
+      <div class="row clk" onclick="closeModal();importSchedules()"><div class="gr"><div class="ttl">Student schedules</div><div class="mt">Import days and times from the schedule spreadsheet</div></div></div>
       <div class="row clk" onclick="closeModal();editSchool()"><div class="gr"><div class="ttl">School</div><div class="mt">A new partner building</div></div></div>
       <div class="row clk" onclick="closeModal();editTeacher()"><div class="gr"><div class="ttl">Partnering teacher</div><div class="mt">Attach to a school and set capacity</div></div></div>
       <div class="row clk" onclick="closeModal();editPlacement()"><div class="gr"><div class="ttl">Placement</div><div class="mt">Match a student to a teacher</div></div></div>
@@ -1563,6 +1580,7 @@ RENDER.students = function(){
     <div class="sp">
       <button class="btn" onclick="importStudents()">Import a roster</button>
       <button class="btn" onclick="importTAMRoster()">Import TAM spreadsheet</button>
+      <button class="btn" onclick="importSchedules()">Import student schedules</button>
       <button class="btn" onclick="exportCSV('students')">Export CSV</button>
       <button class="btn pri" onclick="editStudent()">Add a student</button>
     </div>
@@ -1679,10 +1697,10 @@ function studentOverview(s,p){
           <dt>School</dt><dd>${esc(schName(p.schoolId))}</dd>
           <dt>Partnering teacher</dt><dd>${esc(tchName(p.teacherId))}<div class="sm2">${esc((tch(p.teacherId)||{}).email||"")}</div></dd>
           <dt>Grade / content</dt><dd>Grade ${esc((tch(p.teacherId)||{}).gradeLevel||"—")} · ${esc((tch(p.teacherId)||{}).contentArea||"—")}</dd>
-          <dt>Days</dt><dd>${esc(p.days.join(", "))} · ${esc(timeRange(p.startTime,p.endTime))}</dd>
+          <dt>Days</dt><dd>${esc(patternText(p))}</dd>
           <dt>Runs</dt><dd>${fmtDate(p.startDate,true)} → ${fmtDate(p.endDate,true)}</dd>
           <dt>Status</dt><dd>${statusTag(p.status)}</dd>
-        </dl>` : `<div class="empty" style="padding:14px"><b>No placement yet</b>
+        </dl>` : `${weeklyOf(s).length?`<dl class="kv"><dt>Weekly schedule</dt><dd>${weeklyLines(s)}</dd></dl>`:""}<div class="empty" style="padding:14px"><b>No placement yet</b>
           <p>Run the matcher to see which teachers fit this student.</p>
           <button class="btn pri" onclick="openMatch('${s.id}')">Find a match</button></div>`}
       </div>
@@ -1701,12 +1719,29 @@ function studentOverview(s,p){
     </div>
   </div>`;
 }
+function weeklyLines(s){
+  return weeklyOf(s).map(r => `<div>${esc((r.days||[]).join(", "))} · ${esc(timeRange(r.start,r.end))}${r.school?` <span class="sm2">at ${esc(r.school)}</span>`:""}</div>`).join("");
+}
+function weeklyCard(s){
+  const w = weeklyOf(s); if(!w.length) return "";
+  return `<div class="card"><h3>Weekly schedule</h3>
+    <p class="sub">From the schedule import${s.scheduleImportedOn?" on "+fmtDate(s.scheduleImportedOn,true):""}.</p>
+    <div class="tablewrap"><table><thead><tr><th>Days</th><th>Time</th><th>Hours a visit</th><th>Partnering school</th></tr></thead><tbody>
+    ${w.map(r => `<tr><td>${esc((r.days||[]).join(", "))}</td><td>${esc(timeRange(r.start,r.end))}</td>
+      <td>${r1(hoursBetween(r.start,r.end))}</td><td>${esc(r.school||"—")}</td></tr>`).join("")}</tbody></table></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn" onclick="importSchedules()">Import schedules again</button></div></div>`;
+}
 function studentSchedule(s,p){
-  if(!p) return `<div class="empty"><b>No placement, no schedule</b><p>Place the student first and the schedule builds itself.</p></div>`;
+  if(!p) return weeklyCard(s) + `<div class="empty"><b>No placement yet</b><p>${weeklyOf(s).length
+    ? "When you place this student, the placement starts from the weekly schedule above and the sessions build from it."
+    : "Place the student first and the schedule builds itself, or import the student schedule spreadsheet."}</p>
+    <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+    <button class="btn pri" onclick="openMatch('${s.id}')">Find a match</button>
+    ${weeklyOf(s).length?"":`<button class="btn" onclick="importSchedules()">Import student schedules</button>`}</div></div>`;
   const up = studentSessions(s.id).filter(x => x.date >= today());
-  return `<div class="card">
+  return weeklyCard(s) + `<div class="card">
     <h3>Recurring pattern</h3>
-    <p class="sub">${esc(p.days.join(", "))} · ${esc(timeRange(p.startTime,p.endTime))} · ${fmtDate(p.startDate)} through ${fmtDate(p.endDate)}</p>
+    <p class="sub">${esc(patternText(p))} · ${fmtDate(p.startDate)} through ${fmtDate(p.endDate)}</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
       <button class="btn" onclick="editPlacement('${p.id}')">Change the pattern</button>
       <button class="btn" onclick="regenerateSessions('${p.id}')">Rebuild future sessions</button>
@@ -2320,6 +2355,211 @@ function previewTAMRoster(){
       <td>${esc(row.student?(row.student.prefContent[0]||""):"")}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
+/* --------------------------------------------- student schedule import
+   One row = a student, their partnering school, the days, and a start and
+   end time. A student can have more than one row when some days run on
+   different times (e.g. Mon/Fri 9:45–2:00 and Wed 9:45–1:15). Each student's
+   rows replace their weekly schedule. Students who already have a placement
+   can also have its days and times updated and their future sessions rebuilt
+   (anything already logged is never touched). */
+const SCHED_HEADERS = ["Student Name","Partnering School","Day","Start Time","End Time"];
+function weeklyOf(s){
+  if(!s) return [];
+  if(Array.isArray(s.weeklySchedule) && s.weeklySchedule.length) return s.weeklySchedule;
+  const old = s.schedule || s.schedules || s.weekly;   // older copies of the app
+  if(Array.isArray(old)) return old.filter(r => r && typeof r === "object").map(r => ({
+    days: Array.isArray(r.days) ? r.days : parseSchedDays(r.days || r.day || ""),
+    start: schedTime(r.start || r.startTime || ""), end: schedTime(r.end || r.endTime || ""),
+    school: r.school || r.schoolName || r.partneringSchool || ""})).filter(r => r.days.length || r.start);
+  return [];
+}
+/* turns weekly rows into a placement pattern: the row covering the most days
+   sets the main times; any other day gets its own times */
+function weeklyPattern(rows){
+  if(!rows || !rows.length) return null;
+  const main = rows.slice().sort((a,b) => (b.days||[]).length - (a.days||[]).length)[0];
+  const days = DAYS.filter(d => rows.some(r => (r.days||[]).includes(d)));
+  const dayTimes = {};
+  rows.forEach(r => { if(r === main) return;
+    (r.days||[]).forEach(d => { if(r.start !== main.start || r.end !== main.end) dayTimes[d] = {start:r.start, end:r.end}; }); });
+  return {days, startTime:main.start, endTime:main.end, dayTimes};
+}
+function schedTime(v){
+  v = String(v == null ? "" : v).trim(); if(!v) return "";
+  const two = n => String(n).padStart(2,"0");
+  if(/^\d*\.\d+$|^0$|^1$/.test(v) || /^\d+\.\d+$/.test(v)){   // Excel stores times as a fraction of a day
+    const frac = +v - Math.floor(+v), mins = Math.round((+v >= 1 && frac === 0 ? 0 : frac) * 1440);
+    return two(Math.floor(mins/60) % 24)+":"+two(mins % 60);
+  }
+  const m = v.match(/(\d{1,2})(?::(\d{2}))?(?::\d{2})?\s*([ap])?\.?\s*m?\.?\s*$/i);
+  if(!m) return "";
+  let h = +m[1]; const mi = +(m[2]||0), ap = (m[3]||"").toLowerCase();
+  if(ap === "p" && h < 12) h += 12;
+  if(ap === "a" && h === 12) h = 0;
+  if(!ap && h >= 1 && h <= 6) h += 12;   // no AM/PM on a school day: 1:00 means 1 PM
+  if(h > 23 || mi > 59) return "";
+  return two(h)+":"+two(mi);
+}
+function parseSchedDays(v){
+  const s = String(v||"").toLowerCase().trim(); if(!s) return [];
+  const found = new Set();
+  const names = {mo:"Mon",tu:"Tue",we:"Wed",th:"Thu",fr:"Fri"};
+  s.split(/[^a-z]+/).filter(Boolean).forEach(tok => {
+    if(names[tok.slice(0,2)] && (tok.length >= 3 || tok === "th" || tok === "tu")) return found.add(names[tok.slice(0,2)]);
+    if(/^(m|t|w|r|f|th)+$/.test(tok)){   // compact forms like MWF or TTh
+      tok.replace(/th|m|t|w|r|f/g, c => { found.add({m:"Mon",t:"Tue",w:"Wed",r:"Thu",th:"Thu",f:"Fri"}[c]); return ""; });
+    }
+  });
+  if(/daily|every ?day|m\s*-\s*f|mon\w*\s*-\s*fri/.test(s)) DAYS.forEach(d => found.add(d));
+  return DAYS.filter(d => found.has(d));
+}
+const schedNorm = s => String(s||"").toLowerCase().replace(/[^a-z]/g,"");
+/* "DFES" → Deerfield Elementary School: the abbreviation starts with the name's
+   first letter and its letters run through the name in order */
+function matchSchedSchool(text){
+  const t = schedNorm(text); if(!t) return null;
+  const all = schools();
+  const exact = all.filter(s => schedNorm(s.name) === t);
+  if(exact.length === 1) return exact[0];
+  const starts = all.filter(s => schedNorm(s.name).startsWith(t) && t.length >= 4);
+  if(starts.length === 1) return starts[0];
+  const words = n => String(n).replace(/[^A-Za-z ]/g," ").split(/\s+/).filter(Boolean);
+  const initials = n => words(n).map(w => w[0].toLowerCase()).join("");
+  const init = all.filter(s => initials(s.name) === t);
+  if(init.length === 1) return init[0];
+  const subseq = (a, b) => { let i = 0; for(const c of b){ if(c === a[i]) i++; if(i === a.length) return true; } return i === a.length; };
+  const fuzzy = all.filter(s => { const n = schedNorm(s.name); return n[0] === t[0] && t.length >= 2 && subseq(t, n); })
+    .map(s => { const ini = initials(s.name); let cover = 0; for(const c of ini) if(t.includes(c)) cover++; return {s, cover}; })
+    .sort((a,b) => b.cover - a.cover);
+  if(fuzzy.length && (fuzzy.length === 1 || fuzzy[0].cover > fuzzy[1].cover)) return fuzzy[0].s;
+  return null;
+}
+function matchSchedStudent(name, schoolText){
+  const raw = String(name||"").trim(); if(!raw) return {list:[]};
+  const pool = students();
+  const N = schedNorm;
+  let list = [];
+  if(raw.includes(",")){
+    const [l, f] = raw.split(",").map(x => x.trim());
+    list = pool.filter(s => N(s.last) === N(l) && (!f || N(s.first) === N(f) || N(s.preferredName) === N(f)));
+  } else {
+    const parts = raw.split(/\s+/);
+    if(parts.length > 1){
+      const f = parts[0], l = parts.slice(1).join(" ");
+      list = pool.filter(s => N(s.last) === N(l) && (N(s.first) === N(f) || N(s.preferredName) === N(f)));
+      if(!list.length) list = pool.filter(s => N(s.first+" "+s.last) === N(raw) || N(s.last) === N(raw));
+    } else {
+      list = pool.filter(s => N(s.last) === N(raw));
+      if(!list.length) list = pool.filter(s => N(s.first) === N(raw) || N(s.preferredName) === N(raw));
+    }
+  }
+  if(list.length > 1){
+    const live = list.filter(s => s.status !== "Withdrawn");
+    if(live.length) list = live;
+  }
+  if(list.length > 1 && schoolText){
+    const sc = matchSchedSchool(schoolText);
+    if(sc){ const at = list.filter(s => (activePlacement(s.id)||{}).schoolId === sc.id); if(at.length) list = at; }
+  }
+  return {list};
+}
+function mapSchedules(text){
+  text = (text||"").trim();
+  if(!text) return {groups:[], problems:[], error:""};
+  if(text.includes("\t") && !text.includes(",")) text = text.split("\n").map(l => l.split("\t").join(",")).join("\n");
+  const rows = parseCSV(text);
+  if(rows.length < 2) return {groups:[], problems:[], error:"Add a header row and at least one data row."};
+  const head = rows[0].map(schedNorm);
+  const find = (...names) => { for(const n of names){ const i = head.indexOf(schedNorm(n)); if(i >= 0) return i; } return -1; };
+  const M = {name:find("Student Name","Student","Name","Intern","Intern Name"),
+    first:find("First","First Name","Student First"), last:find("Last","Last Name","Student Last"),
+    school:find("Partnering School","School","Placement School","Site"),
+    day:find("Day","Days","Days on site"), start:find("Start Time","Start","Arrive","Arrival"),
+    end:find("End Time","End","Leave","Departure")};
+  if((M.name < 0 && M.last < 0) || M.day < 0 || M.start < 0 || M.end < 0)
+    return {groups:[], problems:[], error:"Couldn't find the columns — the first row needs Student Name, Partnering School, Day, Start Time and End Time."};
+  const groups = new Map(), problems = [];
+  rows.slice(1).forEach((r, i) => {
+    const g = k => M[k] >= 0 ? String(r[M[k]]||"").trim() : "";
+    const name = M.name >= 0 && g("name") ? g("name") : (g("last") + (g("first") ? ", "+g("first") : ""));
+    if(!name) return;
+    const line = i + 2;
+    const days = parseSchedDays(g("day")), start = schedTime(g("start")), end = schedTime(g("end"));
+    if(!days.length) return problems.push({line, name, why:"no weekday found in “"+g("day")+"”"});
+    if(!start || !end || start >= end) return problems.push({line, name, why:"check the start and end times"});
+    const m = matchSchedStudent(name, g("school"));
+    if(m.list.length !== 1) return problems.push({line, name,
+      why: m.list.length ? m.list.length+" students match — use first and last name" : "no student with that name in this program"});
+    const s = m.list[0];
+    const sc = matchSchedSchool(g("school"));
+    if(!groups.has(s.id)) groups.set(s.id, {student:s, rows:[], fileName:name});
+    groups.get(s.id).rows.push({days, start, end, school: sc ? sc.name : g("school"), schoolId: sc ? sc.id : null});
+  });
+  return {groups:[...groups.values()], problems, error: groups.size || problems.length ? "" : "No usable rows."};
+}
+function importSchedules(){
+  openModal({title:"Import student schedules", wide:true,
+    body:`<p style="margin-top:0;font-size:13px">Choose the Excel (.xlsx) or CSV file, or paste from the spreadsheet. The first row needs these headers:</p>
+      <p class="mono" style="background:#F7F9F4;padding:9px;border-radius:4px;border:1px solid var(--line);font-size:12px">${esc(SCHED_HEADERS.join(", "))}</p>
+      <p class="hint" style="margin-top:0">Last names are enough when only one student has that last name. A student can have two rows when some days have different times. Importing replaces each listed student's weekly schedule; students not in the file are left alone.</p>
+      <input type="file" accept=".csv,.txt,.tsv,.xlsx" id="schFile" style="margin-bottom:10px">
+      <textarea class="in" id="schText" style="min-height:120px" placeholder="Student Name,Partnering School,Day,Start Time,End Time"></textarea>
+      <label style="display:flex;gap:8px;align-items:flex-start;margin:10px 0;font-size:13px"><input type="checkbox" id="schPl" checked>
+        <span>Also update the days and times on each student's current placement and rebuild their sessions from today forward. Hours already logged are never changed.</span></label>
+      <div id="schPreview"></div>`,
+    foot:`<div class="fill"></div><button class="btn" onclick="closeModal()">Cancel</button>
+          <button class="btn pri" id="schGo">Import</button>`,
+    after(){
+      $("#schFile").onchange = e => {
+        const f = e.target.files[0]; if(!f) return;
+        loadSpreadsheetFile(f, text => { $("#schText").value = text; previewSchedules(); });
+      };
+      $("#schText").oninput = previewSchedules;
+      $("#schGo").onclick = () => {
+        const res = mapSchedules($("#schText").value);
+        if(!res.groups.length) return toast(res.error || "No rows matched a student — check the preview.", true);
+        const updatePl = $("#schPl").checked;
+        let saved = 0, plUpdated = 0, sesMade = 0;
+        res.groups.forEach(g => {
+          const s = g.student;
+          s.weeklySchedule = g.rows.map(r => ({days:r.days, start:r.start, end:r.end, school:r.school}));
+          s.scheduleImportedOn = today(); saved++;
+          const p = activePlacement(s.id);
+          if(updatePl && p && !["Completed","Declined"].includes(p.status)){
+            const pat = weeklyPattern(s.weeklySchedule);
+            const before = patternText(p);
+            Object.assign(p, {days:pat.days, startTime:pat.startTime, endTime:pat.endTime, dayTimes:pat.dayTimes});
+            const after = patternText(p);
+            if(before !== after){
+              (p.history = p.history || []).push({date:today(), note:"Schedule imported — was "+before+", now "+after});
+              sesMade += buildSessions(p); plUpdated++;
+            }
+          }
+        });
+        saveDB(); closeModal(); render();
+        toast(saved+" student schedule"+(saved===1?"":"s")+" saved"+
+          (updatePl ? " · "+plUpdated+" placement"+(plUpdated===1?"":"s")+" updated, "+sesMade+" session"+(sesMade===1?"":"s")+" built" : "")+
+          (res.problems.length ? " · "+res.problems.length+" row"+(res.problems.length===1?"":"s")+" skipped" : "")+".");
+      };
+    }});
+}
+function previewSchedules(){
+  const res = mapSchedules($("#schText").value);
+  const box = $("#schPreview");
+  if(!res.groups.length && !res.problems.length){ box.innerHTML = `<p class="hint">${esc(res.error || "Waiting for a header row and at least one row.")}</p>`; return; }
+  const placed = res.groups.filter(g => { const p = activePlacement(g.student.id); return p && !["Completed","Declined"].includes(p.status); }).length;
+  box.innerHTML = `<p class="hint">${res.groups.length} student${res.groups.length===1?"":"s"} recognised · ${placed} with a placement · ${res.groups.length-placed} not placed yet (their schedule is saved and used when you place them).</p>
+    ${res.problems.length ? `<div class="card" style="margin:0 0 10px;border-color:var(--brick)"><b style="color:var(--brick)">${res.problems.length} row${res.problems.length===1?"":"s"} will be skipped</b>
+      <ul style="margin:6px 0 0;padding-left:18px;font-size:13px">${res.problems.map(p => `<li>Row ${p.line} · ${esc(p.name)} — ${esc(p.why)}</li>`).join("")}</ul></div>` : ""}
+    <div class="tablewrap" style="max-height:260px"><table><thead><tr><th>In the file</th><th>Student</th><th>School</th><th>Schedule</th><th>Placement</th></tr></thead>
+    <tbody>${res.groups.map(g => { const p = activePlacement(g.student.id);
+      const sc = g.rows[0].schoolId, plSc = p ? p.schoolId : null;
+      return `<tr><td>${esc(g.fileName)}</td><td>${esc(g.student.first+" "+g.student.last)}</td>
+      <td>${esc(g.rows[0].school||"—")}${sc && plSc && sc !== plSc ? `<div class="sm2" style="color:var(--brick)">placement is at ${esc(schName(plSc))}</div>` : ""}</td>
+      <td>${g.rows.map(r => `<div>${esc(r.days.join(", "))} · ${esc(timeRange(r.start,r.end))}</div>`).join("")}</td>
+      <td>${p && !["Completed","Declined"].includes(p.status) ? esc(tchName(p.teacherId)) : `<span class="sm2">not placed</span>`}</td></tr>`; }).join("")}</tbody></table></div>`;
+}
+
 /* =========================================================================
    Schools
    ========================================================================= */
@@ -2615,7 +2855,7 @@ function openTeacher(id){
         <div class="card"><h3>Assigned students</h3>
           ${pl.length ? `<div class="list">${pl.map(p => `<div class="row">
             <div class="gr"><div class="ttl">${esc(stuName(p.studentId))}</div>
-              <div class="mt">${esc(p.days.join(", "))} · ${esc(timeRange(p.startTime,p.endTime))} · ${hoursDone(p.studentId)}/${hoursRequired(p.studentId)} hrs</div></div>
+              <div class="mt">${esc(patternText(p))} · ${hoursDone(p.studentId)}/${hoursRequired(p.studentId)} hrs</div></div>
             ${statusTag(p.status)}
             <button class="btn sm" onclick="openStudent('${p.studentId}')">Open</button></div>`).join("")}</div>`
             : `<p class="hint" style="margin:0">No interns assigned right now.</p>`}
@@ -2787,8 +3027,11 @@ function editPlacement(id, studentId, teacherId){
   const sId = p ? p.studentId : (studentId || (students()[0]||{}).id);
   const tId = p ? p.teacherId : (teacherId || (teachers()[0]||{}).id);
   const t = tch(tId) || {};
-  const d = p || {days:(t.days||["Tue","Thu"]).slice(0,2), startDate:DB.settings.termStart, endDate:DB.settings.termEnd,
-    startTime:DB.settings.defaultStart, endTime:DB.settings.defaultEnd, status:"Proposed", notes:""};
+  const wk = !p ? weeklyPattern(weeklyOf(stu(sId)||{})) : null;
+  const d = p || (wk ? {days:wk.days, startDate:DB.settings.termStart, endDate:DB.settings.termEnd,
+      startTime:wk.startTime, endTime:wk.endTime, dayTimes:wk.dayTimes, status:"Proposed", notes:""}
+    : {days:(t.days||["Tue","Thu"]).slice(0,2), startDate:DB.settings.termStart, endDate:DB.settings.termEnd,
+    startTime:DB.settings.defaultStart, endTime:DB.settings.defaultEnd, status:"Proposed", notes:""});
   openModal({title: id ? "Edit placement" : "Confirm a placement", wide:true,
     body:`<div class="fgrid">
       <div><label class="f">Student</label><select class="in" id="p_stu" ${id?"disabled":""}>${selectOpts(
@@ -2798,6 +3041,7 @@ function editPlacement(id, studentId, teacherId){
         <div class="hint" id="p_cap"></div></div>
       <div class="full"><label class="f">Days on site</label>${chipGroup("pd",DAYS,d.days)}
         <div class="hint" id="p_days"></div></div>
+      ${hasDayTimes(d)?`<div class="full hint">${wk?"Filled in from the imported weekly schedule. ":""}Some days have their own times: ${esc(patternText(d))}. The times below apply to the other days; saving keeps the per-day times for any day still checked.</div>`:""}
       <div><label class="f">Start time</label><input class="in" id="p_st" type="time" value="${attr(d.startTime)}" onchange="placementPreview()"></div>
       <div><label class="f">End time</label><input class="in" id="p_et" type="time" value="${attr(d.endTime)}" onchange="placementPreview()"></div>
       <div><label class="f">First day</label><input class="in" id="p_sd" type="date" value="${attr(d.startDate)}" onchange="placementPreview()"></div>
@@ -2821,6 +3065,9 @@ function editPlacement(id, studentId, teacherId){
         const rec = {studentId:val("p_stu"), teacherId:val("p_t"), schoolId:(tch(val("p_t"))||{}).schoolId,
           days, startDate:sd, endDate:ed, startTime:val("p_st"), endTime:val("p_et"),
           status:val("p_status"), notes:val("p_notes")};
+        const keptTimes = {};
+        Object.entries(d.dayTimes||{}).forEach(([k,v]) => { if(days.includes(k)) keptTimes[k] = v; });
+        rec.dayTimes = keptTimes;
         let target;
         if(id){ target = plc(id); 
           if(target.status !== rec.status) target.history.push({date:today(), note:"Status changed to "+rec.status});
@@ -2893,8 +3140,9 @@ function buildSessions(p, fromDate){
   let d = p.startDate < from ? from : p.startDate, guard = 0, made = 0;
   while(d <= p.endDate && guard++ < 600){
     if(p.days.includes(dayAbbr(d)) && !closed.has(d) && !existing.has(d)){
+      const tm = dayTimes(p, dayAbbr(d));
       DB.sessions.push({id:uid("ses"), programId:P(), studentId:p.studentId, placementId:p.id, date:d,
-        schedStart:p.startTime, schedEnd:p.endTime, actualStart:null, actualEnd:null,
+        schedStart:tm.start, schedEnd:tm.end, actualStart:null, actualEnd:null,
         hours:0, status:"Scheduled", activity:"", reflection:"", verified:false, notes:""});
       made++;
     }
@@ -2918,7 +3166,8 @@ RENDER.placements = function(){
   <div class="phead">
     <div><h1>Placements</h1><p>${placements().filter(p=>["Active","Confirmed"].includes(p.status)).length} live ·
       ${placements().filter(p=>p.status==="Requested").length} awaiting a teacher's answer · ${unplaced.length} student${unplaced.length===1?"":"s"} still unmatched.</p></div>
-    <div class="sp"><button class="btn" onclick="exportCSV('placements')">Export CSV</button>
+    <div class="sp"><button class="btn" onclick="importSchedules()">Import student schedules</button>
+      <button class="btn" onclick="exportCSV('placements')">Export CSV</button>
       <button class="btn pri" onclick="openMatchPicker()">Match a student</button></div>
   </div>
   ${unplaced.length ? `<div class="card" style="border-left:3px solid var(--brick)">
@@ -2939,7 +3188,7 @@ RENDER.placements = function(){
         r:p.startDate,h:pct(hoursDone(p.studentId),hoursRequired(p.studentId)),st:p.status},
       click:`openStudent('${p.studentId}')`,
       cells:[`<span class="nm">${esc(stuName(p.studentId))}</span>`, esc(schName(p.schoolId)), esc(tchName(p.teacherId)),
-        `${esc(p.days.join(", "))}<div class="sm2">${esc(timeRange(p.startTime,p.endTime))}</div>`,
+        `${esc(p.days.join(", "))}<div class="sm2">${esc(patternTimes(p))}</div>`,
         `${fmtDate(p.startDate)} – ${fmtDate(p.endDate)}`, hourBar(p.studentId), statusTag(p.status)]})),
     `<b>No placements match</b><p>Clear the filters, or match a student.</p>`)}`;
 };
@@ -3302,7 +3551,7 @@ function obsPlanView(modeSeg){
           return {__:{n:s.first+" "+s.last, sc:schName(p.schoolId), dy:(p.days||[]).join(""), o:obsDone(s.id), nx:nx?nx.date:"9999"},
             cells:[`<span class="nm">${esc(s.first+" "+s.last)}</span>${obsOverdue(s.id)?` <span class="tag t-plum">overdue</span>`:""}`,
               `${esc(schName(p.schoolId))}<div class="sm2">${esc(tchName(p.teacherId))}</div>`,
-              `${esc((p.days||[]).join(", "))}<div class="sm2">${esc(timeRange(p.startTime,p.endTime))}</div>`,
+              `${esc((p.days||[]).join(", "))}<div class="sm2">${esc(patternTimes(p))}</div>`,
               `${obsDone(s.id)} / ${DB.settings.requiredObs}`,
               nx ? `<a href="#" onclick="editObs('${nx.id}');return false">${fmtDate(nx.date)}</a><div class="sm2">${esc(fmtTime(nx.time))}</div>` : `<span class="sm2">none booked</span>`,
               `<button class="btn sm ${obsStillToBook(s.id)?"pri":""}" onclick="editObs(null,'${s.id}')">Schedule</button>`]}; }), "")
@@ -3804,7 +4053,7 @@ function mergeFields(ctx){
     teacherLoad: t ? teacherLoad(t.id) : "",
     teacherMax: t ? t.maxInterns : "",
     days: p ? p.days.join(" and ") : "",
-    times: p ? timeRange(p.startTime, p.endTime) : "",
+    times: p ? patternTimes(p) : "",
     dates: p ? fmtDateFull(p.startDate)+" through "+fmtDateFull(p.endDate) : "",
     startDate: p ? fmtDateFull(p.startDate) : "",
     endDate: p ? fmtDateFull(p.endDate) : "",
@@ -4814,7 +5063,7 @@ function formTable(kind, ctx){
     return tbl(["Student","Grade","Teacher","Days","Time","Hours","Status"],
       list.map(p => { const st = stu(p.studentId) || {};
         return [stuName(p.studentId), st.grade||"", tchName(p.teacherId), p.days.join(", "),
-          timeRange(p.startTime,p.endTime), hoursDone(p.studentId)+" / "+hoursRequired(p.studentId), p.status]; }),
+          patternTimes(p), hoursDone(p.studentId)+" / "+hoursRequired(p.studentId), p.status]; }),
       "No interns assigned.");
   }
   if(kind === "teachers"){
