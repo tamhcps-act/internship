@@ -3902,19 +3902,110 @@ function openShareObs(){
       </div>
       <p class="hint" id="sh_n" style="margin:4px 0 14px"></p>
       <div class="list">
-        <div class="row clk" id="sh_grid"><div class="gr"><div class="ttl">Grid — list by date</div>
-          <div class="mt">Portrait. Each day with time, student, school and partnering teacher.</div></div></div>
-        <div class="row clk" id="sh_cal"><div class="gr"><div class="ttl">Monthly calendar</div>
-          <div class="mt">Landscape, Monday–Friday. Each month fits on one page.</div></div></div>
+        <div class="row"><div class="gr"><div class="ttl">Grid — list by date</div>
+          <div class="mt">Portrait. Each day with time, student, school and partnering teacher.</div></div>
+          <button class="btn sm" id="sh_grid">Print / PDF</button><button class="btn sm" id="sh_gridw">Word</button></div>
+        <div class="row"><div class="gr"><div class="ttl">Monthly calendar</div>
+          <div class="mt">Landscape, Monday–Friday. Each month fits on one page.</div></div>
+          <button class="btn sm" id="sh_cal">Print / PDF</button><button class="btn sm" id="sh_calw">Word</button></div>
       </div>
-      <p class="hint" style="margin-bottom:0">In the print window, choose <b>Save as PDF</b> as the destination — it keeps each page the right way up.</p>`,
+      <p class="hint" style="margin-bottom:0">For a PDF, choose <b>Save as PDF</b> as the destination in the print window — it keeps each page the right way up.
+        <b>Word</b> downloads a file you can adjust before sharing.</p>`,
     foot:`<button class="btn" onclick="closeModal()">Close</button>`,
     after(){
       ["sh_from","sh_to","sh_done"].forEach(id => document.getElementById(id).onchange = count);
       count();
       $("#sh_grid").onclick = () => { if(count()) printObsGrid(val("sh_from"), val("sh_to"), checked("sh_done")); };
       $("#sh_cal").onclick  = () => { if(count()) printObsCalendar(val("sh_from"), val("sh_to"), checked("sh_done")); };
+      $("#sh_gridw").onclick = () => { if(count()) wordObsGrid(val("sh_from"), val("sh_to"), checked("sh_done")); };
+      $("#sh_calw").onclick  = () => { if(count()) wordObsCalendar(val("sh_from"), val("sh_to"), checked("sh_done")); };
     }});
+}
+/* Word versions of the shared schedule — plain tables Word can edit freely */
+function shareWeeks(m){
+  const last = new Date(m.getFullYear(), m.getMonth()+1, 0);
+  let wkStart = addDays(iso(m), -((m.getDay()+6)%7));
+  const weeks = [];
+  while(wkStart <= iso(last)){
+    const days = [0,1,2,3,4].map(i => addDays(wkStart, i));
+    if(days.some(x => parseISO(x).getMonth() === m.getMonth())) weeks.push(days);
+    wkStart = addDays(wkStart, 7);
+  }
+  return weeks;
+}
+function shareWordFile(name, landscape, inner, c){
+  const page = landscape ? "size:11.0in 8.5in;mso-page-orientation:landscape;margin:.4in .4in .4in .4in"
+                         : "size:8.5in 11.0in;margin:.6in .7in .6in .7in";
+  const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
+    <head><meta charset="utf-8"><title>${esc(name)}</title>
+    <!--[if gte mso 9]><xml><w:WordDocument><w:View>Print</w:View><w:Zoom>100</w:Zoom></w:WordDocument></xml><![endif]-->
+    <style>
+      @page WordSection1{${page}}
+      div.WordSection1{page:WordSection1}
+      body{font-family:Arial,sans-serif;font-size:9pt;color:#18212B}
+      h1{font-size:17pt;color:${mixHex(c,"#000000",.25)};margin:0}
+      .meta{font-size:9pt;color:#555;margin:2pt 0 8pt}
+      table{border-collapse:collapse}
+      p{margin:0}
+    </style></head><body><div class="WordSection1">${inner}</div></body></html>`;
+  download(name, html, "application/msword");
+  toast("Word file downloaded — open it in Word to adjust anything before you share it.");
+}
+function wordObsCalendar(from, to, withDone){
+  const list = shareObsList(from, to, withDone), c = shareColor();
+  const byDay = {}; list.forEach(r => (byDay[r.date] = byDay[r.date] || []).push(r));
+  const closed = {}; events().filter(e => ["holiday","noschool"].includes(e.type)).forEach(e => { if(!closed[e.date]) closed[e.date] = e.title; });
+  const months = [];
+  for(let d = parseISO(from); iso(d) <= to; d = new Date(d.getFullYear(), d.getMonth()+1, 1))
+    months.push(new Date(d.getFullYear(), d.getMonth(), 1));
+  const line = mixHex(c,"#ffffff",.6), dark = mixHex(c,"#000000",.25);
+  const W = 2.04;   // inches per column (10.2in across)
+  const inner = months.map((m, mi) => {
+    const weeks = shareWeeks(m);
+    const n = list.filter(r => r.date.slice(0,7) === iso(m).slice(0,7)).length;
+    const rowH = (6.4 / weeks.length).toFixed(2);
+    const td = (x) => {
+      const dt = parseISO(x), inMonth = dt.getMonth() === m.getMonth(), inRange = x >= from && x <= to;
+      const bg = !inMonth ? "#F2F2F2" : closed[x] ? mixHex(c,"#ffffff",.9) : "#FFFFFF";
+      const base = `width:${W}in;vertical-align:top;border:1pt solid ${line};padding:3pt 5pt;background:${bg}`;
+      const at = `width="${Math.round(W*96)}" valign="top"`;
+      if(!inMonth) return `<td ${at} style="${base}"></td>`;
+      const items = inRange ? (byDay[x]||[]) : [];
+      return `<td ${at} style="${base}"><p style="font-weight:bold;color:${dark};font-size:9pt;margin-bottom:2pt">${dt.getDate()}${closed[x]?` <i style="font-weight:normal;color:#8A3A33">${esc(closed[x])}</i>`:""}</p>
+        ${items.map(r => `<p style="font-size:8.5pt;margin:0 0 2pt;border-left:2pt solid ${c};padding-left:3pt"><b style="color:${dark}">${esc(r.time)}</b> ${esc(r.student)}${r.done?" ✓":""}${r.short?` <b style="color:#555">· ${esc(r.short)}</b>`:""}</p>`).join("")}</td>`;
+    };
+    return `${mi?`<p style="page-break-before:always"></p>`:""}
+      <h1>Observation schedule: ${esc(m.toLocaleString("en-US",{month:"long",year:"numeric"}))}</h1>
+      <p class="meta">${esc(prog().name)} · ${n} visit${n===1?"":"s"}${prog().facilitator?" · "+esc(prog().facilitator):""}${prog().email?" · "+esc(prog().email):""}</p>
+      <table width="${Math.round(W*5*96)}" cellpadding="0" cellspacing="0" style="width:${(W*5).toFixed(2)}in;table-layout:fixed">
+        <colgroup>${("<col width=\""+Math.round(W*96)+"\">").repeat(5)}</colgroup>
+        <tr>${["Monday","Tuesday","Wednesday","Thursday","Friday"].map(d => `<td width="${Math.round(W*96)}" style="width:${W}in;background:${c};color:#ffffff;font-weight:bold;font-size:9pt;padding:4pt 5pt;border:1pt solid ${c}">${d}</td>`).join("")}</tr>
+        ${weeks.map(w => `<tr height="${Math.round(rowH*96)}" style="height:${rowH}in">${w.map(td).join("")}</tr>`).join("")}
+      </table>`;
+  }).join("");
+  shareWordFile("observation-calendar-"+from+"-to-"+to+".doc", true, inner, c);
+}
+function wordObsGrid(from, to, withDone){
+  const list = shareObsList(from, to, withDone), c = shareColor();
+  const dark = mixHex(c,"#000000",.25), soft = mixHex(c,"#ffffff",.86);
+  const days = [];
+  list.forEach(r => { const last = days[days.length-1];
+    if(last && last.date === r.date) last.rows.push(r); else days.push({date:r.date, rows:[r]}); });
+  const th = "font-size:7.5pt;color:#666;text-transform:uppercase;text-align:left;padding:4pt 6pt 2pt;border-bottom:1pt solid #bbb";
+  const tdS = "font-size:9.5pt;padding:4pt 6pt;border-bottom:.5pt solid #e2e2e2;vertical-align:top";
+  const inner = `<h1>Observation schedule</h1>
+    <p class="meta" style="border-bottom:2.25pt solid ${c};padding-bottom:6pt;margin-bottom:12pt">${esc(prog().name)} · ${esc(shareRangeLabel(from,to))} · ${list.length} visit${list.length===1?"":"s"}</p>
+    ${days.map(d => `<table width="682" cellpadding="0" cellspacing="0" style="width:7.1in;margin-bottom:10pt;page-break-inside:avoid">
+      <colgroup><col width="86"><col width="182"><col width="240"><col width="174"></colgroup>
+      <tr><td colspan="4" style="background:${soft};border-left:4pt solid ${c};padding:4pt 8pt;font-weight:bold;color:${dark};font-size:10.5pt">${esc(fmtDateFull(d.date))}
+        <span style="font-weight:normal;font-size:9pt"> · ${d.rows.length} visit${d.rows.length===1?"":"s"}</span></td></tr>
+      <tr><td width="86" style="${th};width:.9in">Time</td><td width="182" style="${th};width:1.9in">Student</td><td width="240" style="${th};width:2.5in">School</td><td width="174" style="${th};width:1.8in">Partnering teacher</td></tr>
+      ${d.rows.map(r => `<tr><td style="${tdS};font-weight:bold;color:${dark}">${esc(r.time||"—")}</td>
+        <td style="${tdS};font-weight:bold">${esc(r.student)}${r.done?` <span style="font-weight:normal;color:#4F7A4A;font-size:8pt">completed</span>`:""}</td>
+        <td style="${tdS}">${esc(r.school)}</td><td style="${tdS}">${esc(r.teacher)}</td></tr>`).join("")}
+    </table>`).join("") || "<p>No visits in this range.</p>"}
+    <p style="font-size:8pt;color:#666;margin-top:14pt">${esc(prog().name)} · ${esc(prog().facilitator||"")} · ${esc(prog().email||"")}</p>`;
+  shareWordFile("observation-grid-"+from+"-to-"+to+".doc", false, inner, c);
 }
 function printObsGrid(from, to, withDone){
   const list = shareObsList(from, to, withDone), c = shareColor();
@@ -3971,24 +4062,24 @@ function printObsCalendar(from, to, withDone){
       const items = inRange ? (byDay[x]||[]) : [];
       return `<div class="cell ${inRange?"":"dim"} ${closed[x]?"closed":""}">
         <div class="dn">${dt.getDate()}${closed[x]?`<span class="cl">${esc(closed[x])}</span>`:""}</div>
-        ${items.map(r => `<div class="v"><b>${esc(r.time)}</b> ${esc(r.student)}${r.done?" ✓":""}${r.short?`<span class="sc"> · ${esc(r.short)}</span>`:""}</div>`).join("")}</div>`;
+        ${items.map(r => `<div class="v"><b>${esc(r.time)}</b> ${esc(r.student)}${r.done?" ✓":""}${r.short?`<span class="sc"> ·&nbsp;${esc(r.short)}</span>`:""}</div>`).join("")}</div>`;
     }).join("");
     return `<section class="mpage" ${mi?`style="page-break-before:always"`:""}>
       <div class="hd"><h1>Observation schedule: ${esc(m.toLocaleString("en-US",{month:"long",year:"numeric"}))}</h1>
         <div class="meta">${esc(prog().name)} · ${n} visit${n===1?"":"s"} · ${esc(prog().facilitator||"")}${prog().email?" · "+esc(prog().email):""}</div></div>
-      <div class="grid" style="grid-template-rows:min-content repeat(${weeks.length},auto)">
+      <div class="grid" style="grid-template-rows:min-content repeat(${weeks.length},auto);--minrow:${(6.9/weeks.length*0.62).toFixed(2)}in">
         ${["Monday","Tuesday","Wednesday","Thursday","Friday"].map(d => `<div class="wd">${d}</div>`).join("")}
         ${cells}</div></section>`;
   });
   const css = `
     body{font-family:Helvetica,Arial,sans-serif}
-    .mpage{width:10.2in;height:7.65in;display:flex;flex-direction:column;overflow:hidden}
+    .mpage{width:10.3in;height:7.85in;display:flex;flex-direction:column;overflow:hidden}
     .hd{display:flex;align-items:baseline;justify-content:space-between;border-bottom:3px solid ${c};padding-bottom:4pt;margin-bottom:6pt}
     .hd h1{font-size:17pt;color:${mixHex(c,"#000000",.25)};margin:0}
     .hd .meta{font-size:9pt;margin:0}
-    .grid{flex:1;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border:1px solid ${mixHex(c,"#ffffff",.55)};border-radius:3pt;overflow:hidden;font-size:var(--fs,9pt)}
+    .grid{flex:1;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border:1px solid ${mixHex(c,"#ffffff",.55)};border-radius:3pt;overflow:hidden;font-size:var(--fs,8.5pt)}
     .wd{background:${c};color:#fff;font-weight:700;font-size:9pt;padding:4pt 6pt}
-    .cell{border-top:1px solid ${mixHex(c,"#ffffff",.7)};border-left:1px solid ${mixHex(c,"#ffffff",.7)};padding:3pt 5pt 4pt;line-height:1.25}
+    .cell{border-top:1px solid ${mixHex(c,"#ffffff",.7)};border-left:1px solid ${mixHex(c,"#ffffff",.7)};padding:3pt 5pt 4pt;line-height:1.25;min-height:var(--minrow,0)}
     .cell:nth-child(5n+1){border-left:0}
     .cell.out{background:#f4f4f4}
     .cell.dim{color:#aaa}
@@ -4000,7 +4091,7 @@ function printObsCalendar(from, to, withDone){
     .v .sc{color:#555;font-weight:600;letter-spacing:.02em}`;
   // shrink the text on any month that would spill over its page
   const script = `document.querySelectorAll('.grid').forEach(function(g){
-    var fs=9; function over(){return g.scrollHeight>g.clientHeight+1;}
+    var fs=8.5; function over(){return g.scrollHeight>g.clientHeight+1;}
     while(over()&&fs>5){fs-=.25;g.style.setProperty('--fs',fs+'pt');}
   });`;
   printDoc("Observation schedule — calendar", pages.join(""), true, {page:"landscape", css, script, noFoot:true});
@@ -5168,11 +5259,11 @@ function exportCSV(what){
    ========================================================================= */
 function printDoc(title, inner, asPdf, opts){
   opts = opts || {};
-  const pageRule = opts.page === "landscape" ? "@page{size:letter landscape;margin:.4in}"
+  const pageRule = opts.page === "landscape" ? "@page{size:letter landscape;margin:.3in .35in}"
     : opts.page === "portrait" ? "@page{size:letter portrait;margin:.6in .7in}" : "@page{margin:.75in}";
   const css = `
     ${pageRule}
-    html,body{margin:0;padding:0}
+    html,body{margin:0;padding:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}
     body{font:11.5pt/1.55 Georgia,"Times New Roman",serif;color:#18212B}
     @media screen{body{width:6.5in;margin:0 auto;padding:1in 0}}
     h1{font-size:18pt;margin:0 0 2pt;font-family:Helvetica,Arial,sans-serif}
