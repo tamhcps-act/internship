@@ -235,13 +235,21 @@ textarea.in{min-height:78px;resize:vertical;line-height:1.5}
 .divider{height:1px;background:var(--line);margin:14px 0}
 
 /* ---------- calendar ---------- */
-.calgrid{background:#fff;border:1px solid var(--line);border-radius:6px;overflow:hidden}
-.calhead{display:grid;grid-template-columns:repeat(7,1fr);background:#FBFCF9;border-bottom:1px solid var(--line2)}
-.calhead div{padding:7px 9px;font-size:12px;color:var(--ink2);font-weight:600;text-align:left}
-.calbody{display:grid;grid-template-columns:repeat(7,1fr)}
-.cell{min-height:108px;border-right:1px solid var(--line);border-bottom:1px solid var(--line);padding:5px 6px;position:relative}
+.calgrid{background:var(--cal-bg,#fff);border:1px solid var(--cal-line,var(--line));border-radius:6px;overflow:hidden}
+.calhead{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));background:var(--cal-head,#FBFCF9);border-bottom:1px solid var(--cal-line2,var(--line2))}
+.calhead div{padding:7px 9px;font-size:12px;color:var(--cal-headink,var(--ink2));font-weight:600;text-align:left}
+.calbody{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
+.cell{min-height:108px;border-right:1px solid var(--cal-line,var(--line));border-bottom:1px solid var(--cal-line,var(--line));padding:5px 6px;position:relative}
 .cell:nth-child(7n){border-right:0}
-.cell.off{background:#FAFBF8}
+.cell.off{background:var(--cal-off,#FAFBF8)}
+.cell.off .dn{opacity:.7}
+.calswatches{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 4px}
+.calswatches button{width:34px;height:34px;border-radius:6px;border:2px solid #fff;box-shadow:0 0 0 1px var(--line2);cursor:pointer;padding:0}
+.calswatches button.on{box-shadow:0 0 0 2px var(--ink)}
+.calprev{border:1px solid var(--line);border-radius:6px;overflow:hidden;margin-top:12px}
+.calprev .h{padding:6px 9px;font-size:12px;font-weight:600}
+.calprev .b{display:grid;grid-template-columns:repeat(5,1fr)}
+.calprev .b div{height:34px;border-right:1px solid;border-top:1px solid}
 .cell.today{background:#FFFBEF}
 .cell .dn{font-size:12px;color:var(--ink2);margin-bottom:3px;display:flex;align-items:center;gap:5px}
 .cell.today .dn b{background:var(--accent);color:#fff;border-radius:999px;padding:1px 6px}
@@ -269,8 +277,10 @@ textarea.in{min-height:78px;resize:vertical;line-height:1.5}
 .agenda .dh{font-weight:600;font-size:13px;margin-bottom:6px}
 .wk{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
 @media(max-width:1000px){.wk{grid-template-columns:1fr}}
-.wkcol{background:#fff;border:1px solid var(--line);border-radius:6px;min-height:200px}
-.wkcol h4{padding:8px 10px;border-bottom:1px solid var(--line);font-size:12.5px;background:#FBFCF9}
+.wkcol{background:var(--cal-bg,#fff);border:1px solid var(--cal-line,var(--line));border-radius:6px;min-height:200px}
+.wkcol h4{padding:8px 10px;border-bottom:1px solid var(--cal-line,var(--line));font-size:12.5px;background:var(--cal-head,#FBFCF9);color:var(--cal-headink,inherit)}
+.calwrap .agenda{background:var(--cal-bg,#fff);border-color:var(--cal-line,var(--line))}
+.calwrap .agenda .day{border-bottom-color:var(--cal-line,var(--line))}
 .wkcol .body{padding:7px 8px}
 
 /* ---------- print ---------- */
@@ -3403,6 +3413,7 @@ RENDER.calendar = function(){
   <div class="phead">
     <div><h1>Calendar</h1><p>Internship days, observations, and everything that cancels them.</p></div>
     <div class="sp"><button class="btn" onclick="editEvent()">Add an event</button>
+      <button class="btn" onclick="editCalColor()">Calendar color</button>
       <button class="btn" onclick="printCalendar()">Print / PDF</button></div>
   </div>
   <div class="toolbar">
@@ -3416,8 +3427,65 @@ RENDER.calendar = function(){
       `<button class="${mode===m?"on":""}" onclick="UI.calMode='${m}';render()">${m[0].toUpperCase()+m.slice(1)}</button>`).join("")}</div>
   </div>
   ${legend}
-  ${body}`;
+  <div class="calwrap" style="${calThemeVars(DB.settings.calColor, DB.settings.calHeader)}">${body}</div>`;
 };
+/* ---- calendar color (saved with the program's settings) ---- */
+const CAL_COLORS = [
+  {n:"Gray (original)", c:""},
+  {n:"Ocean blue", c:"#1F5C7A"}, {n:"Sky", c:"#3B82C4"}, {n:"Teal", c:"#2A8C82"},
+  {n:"Sage", c:"#4F7A4A"}, {n:"Gold", c:"#B3801A"}, {n:"Coral", c:"#D0654F"},
+  {n:"Brick", c:"#A6453C"}, {n:"Rose", c:"#C2577F"}, {n:"Plum", c:"#6B4E86"},
+  {n:"Lavender", c:"#8C7BC4"}, {n:"Ravens purple", c:"#241773"}
+];
+function hexRGB(h){ h=String(h||"").replace("#",""); if(h.length===3) h=h.split("").map(x=>x+x).join("");
+  if(!/^[0-9a-f]{6}$/i.test(h)) return null; return [0,2,4].map(i=>parseInt(h.substr(i,2),16)); }
+function mixHex(h, toward, amt){ const a=hexRGB(h), b=hexRGB(toward); if(!a||!b) return h;
+  return "#"+a.map((v,i)=>Math.round(v+(b[i]-v)*amt).toString(16).padStart(2,"0")).join(""); }
+function calThemeVars(c, header){
+  if(!hexRGB(c)) return "";
+  const bold = header === "bold";
+  return [
+    "--cal-bg:"+mixHex(c,"#ffffff",.95),
+    "--cal-off:"+mixHex(c,"#ffffff",.86),
+    "--cal-head:"+(bold ? c : mixHex(c,"#ffffff",.80)),
+    "--cal-headink:"+(bold ? "#ffffff" : mixHex(c,"#000000",.35)),
+    "--cal-line:"+mixHex(c,"#ffffff",.72),
+    "--cal-line2:"+mixHex(c,"#ffffff",.55)
+  ].join(";");
+}
+function editCalColor(){
+  let pick = DB.settings.calColor || "", head = DB.settings.calHeader || "soft";
+  const draw = () => {
+    const vars = calThemeVars(pick, head);
+    $("#cc_sw").innerHTML = CAL_COLORS.map(x => `<button title="${attr(x.n)}" class="${(x.c||"")===pick?"on":""}"
+      style="background:${x.c||"linear-gradient(135deg,#FBFCF9 50%,#E0E3DC 50%)"}" data-c="${x.c}"></button>`).join("");
+    $("#cc_sw").querySelectorAll("button").forEach(b => b.onclick = () => { pick = b.dataset.c; $("#cc_hex").value = pick; if(pick) $("#cc_pick").value = pick; draw(); });
+    $("#cc_name").textContent = (CAL_COLORS.find(x => x.c === pick)||{n:pick?"Custom "+pick:"Gray (original)"}).n;
+    $("#cc_seg").querySelectorAll("button").forEach(b => b.className = b.dataset.h===head?"on":"");
+    const st = (k,d) => { const m = vars.match(new RegExp(k+":([^;]+)")); return m?m[1]:d; };
+    $("#cc_prev").innerHTML = `<div class="h" style="background:${st("--cal-head","#FBFCF9")};color:${st("--cal-headink","#4B5766")}">Monday&nbsp;&nbsp;Tuesday&nbsp;&nbsp;Wednesday</div>
+      <div class="b" style="background:${st("--cal-bg","#fff")}">${[0,1,2,3,4].map(i=>`<div style="border-color:${st("--cal-line","#E0E3DC")};${i===0?"background:"+st("--cal-off","#FAFBF8"):""}"></div>`).join("")}</div>`;
+    $("#cc_prev").style.borderColor = st("--cal-line","#E0E3DC");
+  };
+  openModal({title:"Calendar color", narrow:true,
+    body:`<p class="hint" style="margin-top:0">Pick a color for the calendar grid. Event colors stay the same so the legend still matches.</p>
+      <div class="calswatches" id="cc_sw"></div>
+      <div class="sm2" id="cc_name" style="margin-bottom:10px"></div>
+      <label class="f">Or type your own color (hex, like #2A8C82)</label>
+      <div style="display:flex;gap:8px;align-items:center">
+        <input class="in" id="cc_hex" value="${attr(pick)}" placeholder="#2A8C82" style="max-width:140px">
+        <input type="color" id="cc_pick" value="${hexRGB(pick)?pick:"#1F5C7A"}" style="width:44px;height:34px;border:1px solid var(--line2);border-radius:5px;padding:2px;cursor:pointer">
+      </div>
+      <label class="f" style="margin-top:12px">Day-name header</label>
+      <div class="seg" id="cc_seg"><button data-h="soft">Soft tint</button><button data-h="bold">Bold color</button></div>
+      <div class="calprev" id="cc_prev"></div>`,
+    foot:`<button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" id="cc_save">Save color</button>`});
+  $("#cc_hex").oninput = e => { let v = e.target.value.trim(); if(v && v[0]!=="#") v="#"+v; if(hexRGB(v)||!v){ pick = v ? "#"+hexRGB(v).map(n=>n.toString(16).padStart(2,"0")).join("") : ""; if(hexRGB(pick)) $("#cc_pick").value=pick; draw(); } };
+  $("#cc_pick").oninput = e => { pick = e.target.value; $("#cc_hex").value = pick; draw(); };
+  $("#cc_seg").querySelectorAll("button").forEach(b => b.onclick = () => { head = b.dataset.h; draw(); });
+  $("#cc_save").onclick = () => { DB.settings.calColor = pick; DB.settings.calHeader = head; saveDB(); closeModal(); render(); toast("Calendar color saved."); };
+  draw();
+}
 function calStep(n){
   const d = parseISO(UI.calDate);
   if(UI.calMode === "month") d.setMonth(d.getMonth()+n);
@@ -4841,9 +4909,9 @@ function exportCSV(what){
    ========================================================================= */
 function printDoc(title, inner, asPdf){
   const css = `
-    @page{size:8.5in 11in;margin:1in}
+    @page{margin:.75in}
     html,body{margin:0;padding:0}
-    body{font:11.5pt/1.55 Georgia,"Times New Roman",serif;color:#18212B;width:6.5in}
+    body{font:11.5pt/1.55 Georgia,"Times New Roman",serif;color:#18212B}
     @media screen{body{width:6.5in;margin:0 auto;padding:1in 0}}
     h1{font-size:18pt;margin:0 0 2pt;font-family:Helvetica,Arial,sans-serif}
     h2{font-size:12pt;margin:16pt 0 5pt;font-family:Helvetica,Arial,sans-serif;border-bottom:1px solid #999;padding-bottom:3pt}
