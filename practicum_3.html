@@ -3716,6 +3716,7 @@ RENDER.obs = function(){
       ${observations().filter(o=>o.status==="Completed").length} complete ·
       ${observations().filter(o=>o.status==="Scheduled"&&o.date>=today()).length} on the calendar.</p></div>
     <div class="sp"><button class="btn" onclick="exportCSV('observations')">Export CSV</button>
+      <button class="btn" onclick="openShareObs()">Share schedule</button>
       <button class="btn" onclick="openAutoSchedule()">Auto-schedule</button>
       <button class="btn pri" onclick="editObs()">Schedule an observation</button></div>
   </div>
@@ -3746,6 +3747,157 @@ RENDER.obs = function(){
     }),
     `<b>No observations yet</b><p>Schedule the first visit and it lands on the calendar.</p>`)}`;
 };
+/* ---------------------------------------------- sharing the observation schedule
+   Two printable layouts for any date range:
+   - Grid: portrait, one section per day (Time · Student · School · Partnering teacher)
+   - Calendar: landscape Mon–Fri month, one page per month, text shrinks to fit the page */
+function shareObsList(from, to, withDone){
+  return observations().filter(o => o.date >= from && o.date <= to &&
+      (o.status === "Scheduled" || (withDone && o.status === "Completed")))
+    .sort((a,b) => (a.date+(a.time||"99")) < (b.date+(b.time||"99")) ? -1 : 1)
+    .map(o => { const p = plc(o.placementId)||activePlacement(o.studentId)||{};
+      return {o, date:o.date, time:fmtTime(o.time), student:stuName(o.studentId), school:schName(p.schoolId),
+        teacher:tchName(p.teacherId), done:o.status === "Completed"}; });
+}
+function shareRangeLabel(from, to){
+  const a = parseISO(from), b = parseISO(to);
+  const M = d => d.toLocaleString("en-US",{month:"long"});
+  if(from === to) return fmtDateFull(from);
+  if(a.getFullYear() === b.getFullYear()){
+    if(a.getMonth() === b.getMonth()) return `${M(a)} ${a.getDate()}–${b.getDate()}, ${a.getFullYear()}`;
+    return `${M(a)} ${a.getDate()} – ${M(b)} ${b.getDate()}, ${b.getFullYear()}`;
+  }
+  return `${M(a)} ${a.getDate()}, ${a.getFullYear()} – ${M(b)} ${b.getDate()}, ${b.getFullYear()}`;
+}
+function shareColor(){ return hexRGB(DB.settings.calColor) ? DB.settings.calColor : "#1F5C7A"; }
+function openShareObs(){
+  const upcoming = observations().filter(o => o.status === "Scheduled" && o.date >= today()).map(o => o.date).sort();
+  let from = upcoming[0] || today();
+  const f0 = parseISO(from);
+  let to = upcoming.length ? upcoming[upcoming.length-1] : addDays(from, 30);
+  if(upcoming.length){ // default: the month of the next visit
+    from = iso(new Date(f0.getFullYear(), f0.getMonth(), 1));
+    to = iso(new Date(f0.getFullYear(), f0.getMonth()+1, 0));
+  }
+  const count = () => {
+    const a = val("sh_from"), b = val("sh_to");
+    if(!a || !b || a > b){ $("#sh_n").textContent = "Pick a start date on or before the end date."; return 0; }
+    const n = shareObsList(a, b, checked("sh_done")).length;
+    $("#sh_n").innerHTML = `<b>${n}</b> visit${n===1?"":"s"} between ${esc(shareRangeLabel(a,b))}.`;
+    return n;
+  };
+  openModal({title:"Share the observation schedule", narrow:true,
+    body:`<div class="fgrid">
+        <div><label class="f">From</label><input class="in" id="sh_from" type="date" value="${from}"></div>
+        <div><label class="f">To</label><input class="in" id="sh_to" type="date" value="${to}"></div>
+        <div class="full"><label class="f"><input type="checkbox" id="sh_done"> Include completed visits too</label></div>
+      </div>
+      <p class="hint" id="sh_n" style="margin:4px 0 14px"></p>
+      <div class="list">
+        <div class="row clk" id="sh_grid"><div class="gr"><div class="ttl">Grid — list by date</div>
+          <div class="mt">Portrait. Each day with time, student, school and partnering teacher.</div></div></div>
+        <div class="row clk" id="sh_cal"><div class="gr"><div class="ttl">Monthly calendar</div>
+          <div class="mt">Landscape, Monday–Friday. Each month fits on one page.</div></div></div>
+      </div>
+      <p class="hint" style="margin-bottom:0">In the print window, choose <b>Save as PDF</b> as the destination — it keeps each page the right way up.</p>`,
+    foot:`<button class="btn" onclick="closeModal()">Close</button>`,
+    after(){
+      ["sh_from","sh_to","sh_done"].forEach(id => document.getElementById(id).onchange = count);
+      count();
+      $("#sh_grid").onclick = () => { if(count()) printObsGrid(val("sh_from"), val("sh_to"), checked("sh_done")); };
+      $("#sh_cal").onclick  = () => { if(count()) printObsCalendar(val("sh_from"), val("sh_to"), checked("sh_done")); };
+    }});
+}
+function printObsGrid(from, to, withDone){
+  const list = shareObsList(from, to, withDone), c = shareColor();
+  const days = [];
+  list.forEach(r => { const last = days[days.length-1];
+    if(last && last.date === r.date) last.rows.push(r); else days.push({date:r.date, rows:[r]}); });
+  const css = `
+    body{font-family:Helvetica,Arial,sans-serif}
+    .hd{border-bottom:3px solid ${c};padding-bottom:8pt;margin-bottom:14pt}
+    .hd h1{font-size:20pt;color:${mixHex(c,"#000000",.25)};margin:0}
+    .hd .meta{margin:3pt 0 0}
+    .day{page-break-inside:avoid;margin:0 0 12pt}
+    .dh{background:${mixHex(c,"#ffffff",.86)};color:${mixHex(c,"#000000",.3)};font-weight:700;font-size:10.5pt;
+        padding:5pt 8pt;border-left:4pt solid ${c};border-radius:2pt;display:flex;justify-content:space-between}
+    .dh span{font-weight:400;font-size:9pt}
+    table{margin:0;font-size:9.5pt}
+    th{font-size:8pt;text-transform:uppercase;letter-spacing:.04em;color:#666;border-bottom:1px solid #bbb;padding:5pt 8pt 3pt}
+    td{padding:5pt 8pt;border-bottom:.5px solid #e2e2e2}
+    td.t{width:62pt;white-space:nowrap;font-weight:700;color:${mixHex(c,"#000000",.25)}}
+    td.s{font-weight:600}
+    td .done{font-size:7.5pt;color:#4F7A4A;font-weight:400;margin-left:4pt}
+    col.c1{width:66pt} col.c2{width:27%} col.c3{width:35%}`;
+  printDoc("Observation schedule — grid", `
+    <div class="hd"><h1>Observation schedule</h1>
+      <div class="meta">${esc(prog().name)} · ${esc(shareRangeLabel(from,to))} · ${list.length} visit${list.length===1?"":"s"}</div></div>
+    ${days.map(d => `<div class="day"><div class="dh">${esc(fmtDateFull(d.date))}<span>${d.rows.length} visit${d.rows.length===1?"":"s"}</span></div>
+      <table><colgroup><col class="c1"><col class="c2"><col class="c3"><col></colgroup>
+      <thead><tr><th>Time</th><th>Student</th><th>School</th><th>Partnering teacher</th></tr></thead>
+      <tbody>${d.rows.map(r => `<tr><td class="t">${esc(r.time||"—")}</td>
+        <td class="s">${esc(r.student)}${r.done?`<span class="done">completed</span>`:""}</td>
+        <td>${esc(r.school)}</td><td>${esc(r.teacher)}</td></tr>`).join("")}</tbody></table></div>`).join("")
+      || "<p>No visits in this range.</p>"}`, true, {page:"portrait", css});
+}
+function printObsCalendar(from, to, withDone){
+  const list = shareObsList(from, to, withDone), c = shareColor();
+  const byDay = {}; list.forEach(r => (byDay[r.date] = byDay[r.date] || []).push(r));
+  const closed = {}; events().filter(e => ["holiday","noschool"].includes(e.type)).forEach(e => { if(!closed[e.date]) closed[e.date] = e.title; });
+  const months = [];
+  for(let d = parseISO(from); iso(d) <= to; d = new Date(d.getFullYear(), d.getMonth()+1, 1))
+    months.push(new Date(d.getFullYear(), d.getMonth(), 1));
+  const pages = months.map((m, mi) => {
+    const last = new Date(m.getFullYear(), m.getMonth()+1, 0);
+    let wkStart = addDays(iso(m), -((m.getDay()+6)%7));          // Monday on/before the 1st
+    const weeks = [];
+    while(wkStart <= iso(last)){
+      const days = [0,1,2,3,4].map(i => addDays(wkStart, i));
+      if(days.some(x => parseISO(x).getMonth() === m.getMonth())) weeks.push(days);
+      wkStart = addDays(wkStart, 7);
+    }
+    const n = list.filter(r => parseISO(r.date).getMonth() === m.getMonth() && parseISO(r.date).getFullYear() === m.getFullYear()).length;
+    const cells = weeks.flat().map(x => {
+      const dt = parseISO(x), inMonth = dt.getMonth() === m.getMonth(), inRange = x >= from && x <= to;
+      if(!inMonth) return `<div class="cell out"></div>`;
+      const items = inRange ? (byDay[x]||[]) : [];
+      return `<div class="cell ${inRange?"":"dim"} ${closed[x]?"closed":""}">
+        <div class="dn">${dt.getDate()}${closed[x]?`<span class="cl">${esc(closed[x])}</span>`:""}</div>
+        ${items.map(r => `<div class="v"><b>${esc(r.time)}</b> ${esc(r.student)}${r.done?" ✓":""}<div class="sc">${esc(r.school)}</div></div>`).join("")}</div>`;
+    }).join("");
+    return `<section class="mpage" ${mi?`style="page-break-before:always"`:""}>
+      <div class="hd"><h1>Observation schedule: ${esc(m.toLocaleString("en-US",{month:"long",year:"numeric"}))}</h1>
+        <div class="meta">${esc(prog().name)} · ${n} visit${n===1?"":"s"} · ${esc(prog().facilitator||"")}${prog().email?" · "+esc(prog().email):""}</div></div>
+      <div class="grid" style="grid-template-rows:min-content repeat(${weeks.length},auto)">
+        ${["Monday","Tuesday","Wednesday","Thursday","Friday"].map(d => `<div class="wd">${d}</div>`).join("")}
+        ${cells}</div></section>`;
+  });
+  const css = `
+    body{font-family:Helvetica,Arial,sans-serif}
+    .mpage{width:10.2in;height:7.65in;display:flex;flex-direction:column;overflow:hidden}
+    .hd{display:flex;align-items:baseline;justify-content:space-between;border-bottom:3px solid ${c};padding-bottom:4pt;margin-bottom:6pt}
+    .hd h1{font-size:17pt;color:${mixHex(c,"#000000",.25)};margin:0}
+    .hd .meta{font-size:9pt;margin:0}
+    .grid{flex:1;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border:1px solid ${mixHex(c,"#ffffff",.55)};border-radius:3pt;overflow:hidden;font-size:var(--fs,9pt)}
+    .wd{background:${c};color:#fff;font-weight:700;font-size:9pt;padding:4pt 6pt}
+    .cell{border-top:1px solid ${mixHex(c,"#ffffff",.7)};border-left:1px solid ${mixHex(c,"#ffffff",.7)};padding:3pt 5pt 4pt;line-height:1.25}
+    .cell:nth-child(5n+1){border-left:0}
+    .cell.out{background:#f4f4f4}
+    .cell.dim{color:#aaa}
+    .cell.closed{background:${mixHex(c,"#ffffff",.9)}}
+    .dn{font-weight:700;color:${mixHex(c,"#000000",.3)};margin-bottom:2pt;font-size:9pt}
+    .cl{font-weight:400;font-style:italic;color:#8a3a33;margin-left:4pt;font-size:.95em}
+    .v{margin-bottom:2.5pt;padding-left:4pt;border-left:2pt solid ${c}}
+    .v b{color:${mixHex(c,"#000000",.25)}}
+    .v .sc{color:#555;font-size:.92em}`;
+  // shrink the text on any month that would spill over its page
+  const script = `document.querySelectorAll('.grid').forEach(function(g){
+    var fs=9; function over(){return g.scrollHeight>g.clientHeight+1;}
+    while(over()&&fs>5){fs-=.25;g.style.setProperty('--fs',fs+'pt');}
+    if(over()){g.querySelectorAll('.v .sc').forEach(function(e){e.style.display='inline';e.textContent=' · '+e.textContent;});}
+  });`;
+  printDoc("Observation schedule — calendar", pages.join(""), true, {page:"landscape", css, script, noFoot:true});
+}
 /* ---------------------------------------------- planning visits by group */
 function obsStillToBook(studentId){
   if(!needsObs(studentId)) return false;
@@ -4907,9 +5059,12 @@ function exportCSV(what){
 /* =========================================================================
    Printable documents — everything rendered from data already on file
    ========================================================================= */
-function printDoc(title, inner, asPdf){
+function printDoc(title, inner, asPdf, opts){
+  opts = opts || {};
+  const pageRule = opts.page === "landscape" ? "@page{size:letter landscape;margin:.4in}"
+    : opts.page === "portrait" ? "@page{size:letter portrait;margin:.6in .7in}" : "@page{margin:.75in}";
   const css = `
-    @page{margin:.75in}
+    ${pageRule}
     html,body{margin:0;padding:0}
     body{font:11.5pt/1.55 Georgia,"Times New Roman",serif;color:#18212B}
     @media screen{body{width:6.5in;margin:0 auto;padding:1in 0}}
@@ -4931,10 +5086,12 @@ function printDoc(title, inner, asPdf){
     .pb{page-break-before:always}
     h1,h2{page-break-after:avoid}
     table,.box,.sig{page-break-inside:avoid}
+    ${opts.css||""}
   `;
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
     <style>${css}</style></head><body>${inner}
-    <div class="foot">${esc(prog().name)} · ${esc(prog().facilitator)} · ${esc(prog().email)} · generated ${fmtDateFull(today())}</div>
+    ${opts.noFoot?"":`<div class="foot">${esc(prog().name)} · ${esc(prog().facilitator)} · ${esc(prog().email)} · generated ${fmtDateFull(today())}</div>`}
+    ${opts.script?`<script>${opts.script}<\/script>`:""}
     </body></html>`;
   if(asPdf) toast("Choose “Save as PDF” as the destination in the print dialog.");
   const f = document.getElementById("printFrame");
