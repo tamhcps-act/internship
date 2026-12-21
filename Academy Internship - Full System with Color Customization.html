@@ -2429,6 +2429,72 @@ function parseSchedDays(v){
   return DAYS.filter(d => found.has(d));
 }
 const schedNorm = s => String(s||"").toLowerCase().replace(/[^a-z]/g,"");
+/* ---- school short names (HCPS abbreviations). A school's own "short" field wins;
+   otherwise the HCPS list below; otherwise "Elementary School" -> "ES" and so on. */
+const HCPS_SHORT = [
+  ["Harford Academy", "HACS"],
+  ["Harford Glen", "HG"],
+  ["Aberdeen Middle School", "ABMS"],
+  ["Aberdeen High School", "ABHS"],
+  ["Abingdon Elementary School", "ABES"],
+  ["Bakerfield Elementary School", "BFES"],
+  ["Bel Air Elementary School", "BAES"],
+  ["Bel Air Middle School", "BAMS"],
+  ["Bel Air High School", "BAHS"],
+  ["C. Milton Wright High School", "CMHS"],
+  ["Church Creek Elementary School", "CCES"],
+  ["Churchville Elementary School", "CVES"],
+  ["Darlington Elementary School", "DAES"],
+  ["Deerfield Elementary School", "DFES"],
+  ["Dublin Elementary School", "DBES"],
+  ["Edgewood Elementary School", "EDES"],
+  ["Edgewood Middle School", "EDMS"],
+  ["Edgewood High School", "EDHS"],
+  ["Emmorton Elementary School", "EMES"],
+  ["Fallston Middle School", "FAMS"],
+  ["Fallston High School", "FAHS"],
+  ["Forest Hill Elementary School", "FHES"],
+  ["Forest Lakes Elementary School", "FLES"],
+  ["Fountain Green Elementary School", "FGES"],
+  ["Harford Technical High School", "HTHS"],
+  ["Havre de Grace Elementary School", "HDES"],
+  ["Havre de Grace Middle School", "HDMS"],
+  ["Havre de Grace High School", "HDHS"],
+  ["Hickory Elementary School", "HIES"],
+  ["Homestead/Wakefield Elementary School", "HWES"],
+  ["Jarrettsville Elementary School", "JAES"],
+  ["Joppatowne Elementary School", "JOES"],
+  ["Joppatowne High School", "JOHS"],
+  ["Magnolia Elementary School", "MAES"],
+  ["Magnolia Middle School", "MAMS"],
+  ["Meadowvale Elementary School", "MVES"],
+  ["Norrisville Elementary School", "NVES"],
+  ["North Bend Elementary School", "NBES"],
+  ["North Harford Elementary School", "NHES"],
+  ["North Harford Middle School", "NHMS"],
+  ["North Harford High School", "NHHS"],
+  ["Old Post Road Elementary School", "OPES"],
+  ["Patterson Mill Middle School", "PMMS"],
+  ["Patterson Mill High School", "PMHS"],
+  ["Prospect Mill Elementary School", "PMES"],
+  ["Red Pump Elementary School", "RPES"],
+  ["Ring Factory Elementary School", "RFES"],
+  ["Riverside Elementary School", "RIES"],
+  ["Roye-Williams Elementary School", "RWES"],
+  ["Southampton Middle School", "SOMS"],
+  ["William S. James Elem. School", "WJES"],
+  ["Youth's Benefit Elementary School", "YBES"]
+];
+const shortKey = n => schedNorm(String(n||"").replace(/elementary/ig,"elem").replace(/\bschool\b/ig,""));
+const HCPS_SHORT_MAP = Object.fromEntries(HCPS_SHORT.map(([n,c]) => [shortKey(n), c]));
+function defaultShort(name){
+  const hit = HCPS_SHORT_MAP[shortKey(name)];
+  if(hit) return hit;
+  return String(name||"").replace(/\s*Middle\s*\/\s*High School$/i," MS/HS").replace(/\s*Elementary School$/i," ES")
+    .replace(/\s*Elem\.? School$/i," ES").replace(/\s*Middle School$/i," MS").replace(/\s*High School$/i," HS")
+    .replace(/\s+Elementary$/i," ES").replace(/\s+Middle$/i," MS").replace(/\s+High$/i," HS").trim();
+}
+function schShort(id){ const s = sch(id); if(!s) return ""; return (s.short||"").trim() || defaultShort(s.name); }
 /* "DFES" → Deerfield Elementary School: the abbreviation starts with the name's
    first letter and its letters run through the name in order */
 function matchSchedSchool(text){
@@ -2436,6 +2502,8 @@ function matchSchedSchool(text){
   const all = schools();
   const exact = all.filter(s => schedNorm(s.name) === t);
   if(exact.length === 1) return exact[0];
+  const byShort = all.filter(s => schedNorm(schShort(s.id)) === t);
+  if(byShort.length === 1) return byShort[0];
   const starts = all.filter(s => { const n = schedNorm(s.name);
     return (n.startsWith(t) && t.length >= 4) || (t.startsWith(n) && n.length >= 8); });
   if(starts.length === 1) return starts[0];
@@ -2618,6 +2686,43 @@ function mapTravel(text){
   });
   return {origins, rows:out, unmatched, error: out.length || unmatched.length ? "" : "No rows with travel numbers."};
 }
+function importShortNames(){
+  const parse = () => {
+    const rows = parseCSV($("#snText").value).filter(r => r.some(c => String(c).trim()));
+    if(!rows.length) return {ok:[], miss:[]};
+    const h = rows[0].map(x => String(x).toLowerCase().trim());
+    let ni = h.findIndex(x => /school|name/.test(x) && !/short|abbr|code/.test(x));
+    let ci = h.findIndex(x => /short|abbr|code|initial/.test(x));
+    const body = (ni >= 0 && ci >= 0) ? rows.slice(1) : rows;
+    if(ni < 0 || ci < 0){ ni = 0; ci = 1; }
+    const ok = [], miss = [];
+    body.forEach(r => { const name = String(r[ni]||"").trim(), code = String(r[ci]||"").trim(); if(!name || !code) return;
+      const sc = schools().find(s => shortKey(s.name) === shortKey(name)) || matchSchedSchool(name);
+      (sc ? ok : miss).push({name, code, sc}); });
+    return {ok, miss};
+  };
+  const preview = () => { const r = parse();
+    $("#snPrev").innerHTML = !r.ok.length && !r.miss.length ? "" :
+      `<p class="hint" style="margin:8px 0 4px"><b>${r.ok.length}</b> match a school in the app${r.miss.length?` · <b>${r.miss.length}</b> don't (they're skipped)`:""}.</p>
+      <div style="max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:5px;font-size:12.5px">
+      ${r.ok.map(x => `<div style="padding:4px 8px;border-bottom:1px solid var(--line)"><b>${esc(x.code)}</b> → ${esc(x.sc.name)}</div>`).join("")}
+      ${r.miss.map(x => `<div style="padding:4px 8px;border-bottom:1px solid var(--line);color:var(--ink3)">${esc(x.code)} — ${esc(x.name)} (not in the app)</div>`).join("")}</div>`; };
+  openModal({title:"Import school short names", wide:true,
+    body:`<p style="margin-top:0;font-size:13px">Choose the Excel (.xlsx) or CSV file, or paste it. Two columns: <b>School</b> and <b>Abbreviation</b> (or Short name).</p>
+      <p class="hint" style="margin-top:0">The HCPS abbreviations are already built in — import only to change them or add new ones.</p>
+      <input type="file" accept=".csv,.txt,.tsv,.xlsx" id="snFile" style="margin-bottom:10px">
+      <textarea class="in" id="snText" style="min-height:110px" placeholder="School,Abbreviation&#10;Deerfield Elementary School,DFES"></textarea>
+      <div id="snPrev"></div>`,
+    foot:`<div class="fill"></div><button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" id="snGo">Save short names</button>`,
+    after(){
+      $("#snFile").onchange = e => { const f = e.target.files[0]; if(f) loadSpreadsheetFile(f, t => { $("#snText").value = t; preview(); }); };
+      $("#snText").oninput = preview;
+      $("#snGo").onclick = () => { const r = parse();
+        if(!r.ok.length) return toast("No rows matched a school — check the preview.", true);
+        r.ok.forEach(x => x.sc.short = x.code);
+        saveDB(); closeModal(); render(); toast(r.ok.length+" short name"+(r.ok.length===1?"":"s")+" saved."); };
+    }});
+}
 function importTravel(){
   openModal({title:"Import travel times", wide:true,
     body:`<p style="margin-top:0;font-size:13px">Choose the Excel (.xlsx) or CSV file, or paste it. The first row needs a <b>School</b> column, then a <b>Miles</b> and a <b>Drive Time</b> column for each high school interns leave from — for example <span class="mono">Harford Tech Miles, Harford Tech Drive Time, Edgewood HS Miles, Edgewood HS Drive Time</span>.</p>
@@ -2718,6 +2823,7 @@ RENDER.schools = function(){
   <div class="phead">
     <div><h1>Schools</h1><p>Partner buildings, their contacts, and how much room each one has left.</p></div>
     <div class="sp"><button class="btn" onclick="exportCSV('schools')">Export CSV</button>
+      <button class="btn" onclick="importShortNames()">Import short names</button>
       <button class="btn" onclick="importTravel()">Import travel times</button>
       <button class="btn" onclick="bulkTravel()">Quick-edit travel & groups</button>
       <button class="btn pri" onclick="editSchool()">Add a school</button></div>
@@ -2884,7 +2990,9 @@ function editSchool(id){
   openModal({
     title: id ? "Edit "+s.name : "Add a school", wide:true,
     body:`<div class="fgrid">
-      <div class="full"><label class="f">School name</label><input class="in" id="f_name" value="${attr(s.name)}"></div>
+      <div><label class="f">School name</label><input class="in" id="f_name" value="${attr(s.name)}"></div>
+      <div><label class="f">Short name</label><input class="in" id="f_short" value="${attr(s.short||"")}" placeholder="${attr(defaultShort(s.name)||"e.g. DFES")}">
+        <div class="hint">Used on the shared observation calendar. Leave blank to use ${s.name?`<b>${esc(defaultShort(s.name))}</b>`:"the HCPS abbreviation"}.</div></div>
       <div><label class="f">Level</label><select class="in" id="f_level">${selectOpts(LEVELS,s.level)}</select></div>
       <div><label class="f">Placements offered</label><input class="in" id="f_cap" type="number" min="0" value="${s.capacity}"></div>
       <div class="full"><label class="f">Address</label><input class="in" id="f_addr" value="${attr(s.address)}"></div>
@@ -2927,7 +3035,7 @@ function editSchool(id){
         return toast("A school with that name already exists.", true);
       const admins = [];
       for(let i=0;i<5;i++){ const n = val("ad_n"+i); if(n) admins.push({name:n, email:val("ad_e"+i), role:val("ad_r"+i)}); }
-      const rec = {name, level:val("f_level"), address:val("f_addr"), contactName:val("f_cn"),
+      const rec = {name, short:val("f_short").trim(), level:val("f_level"), address:val("f_addr"), contactName:val("f_cn"),
         contactEmail:val("f_ce"), phone:val("f_ph"), active: val("f_act")==="yes",
         distanceMiles:+val("f_mi")||0, driveMinutes:+val("f_dm")||0, capacity:+val("f_cap")||0,
         admins, notes:val("f_notes"), groupId:val("f_grp"),
@@ -3756,7 +3864,7 @@ function shareObsList(from, to, withDone){
       (o.status === "Scheduled" || (withDone && o.status === "Completed")))
     .sort((a,b) => (a.date+(a.time||"99")) < (b.date+(b.time||"99")) ? -1 : 1)
     .map(o => { const p = plc(o.placementId)||activePlacement(o.studentId)||{};
-      return {o, date:o.date, time:fmtTime(o.time), student:stuName(o.studentId), school:schName(p.schoolId),
+      return {o, date:o.date, time:fmtTime(o.time), student:stuName(o.studentId), school:schName(p.schoolId), short:schShort(p.schoolId),
         teacher:tchName(p.teacherId), done:o.status === "Completed"}; });
 }
 function shareRangeLabel(from, to){
@@ -3863,7 +3971,7 @@ function printObsCalendar(from, to, withDone){
       const items = inRange ? (byDay[x]||[]) : [];
       return `<div class="cell ${inRange?"":"dim"} ${closed[x]?"closed":""}">
         <div class="dn">${dt.getDate()}${closed[x]?`<span class="cl">${esc(closed[x])}</span>`:""}</div>
-        ${items.map(r => `<div class="v"><b>${esc(r.time)}</b> ${esc(r.student)}${r.done?" ✓":""}<div class="sc">${esc(r.school)}</div></div>`).join("")}</div>`;
+        ${items.map(r => `<div class="v"><b>${esc(r.time)}</b> ${esc(r.student)}${r.done?" ✓":""}${r.short?`<span class="sc"> · ${esc(r.short)}</span>`:""}</div>`).join("")}</div>`;
     }).join("");
     return `<section class="mpage" ${mi?`style="page-break-before:always"`:""}>
       <div class="hd"><h1>Observation schedule: ${esc(m.toLocaleString("en-US",{month:"long",year:"numeric"}))}</h1>
@@ -3889,12 +3997,11 @@ function printObsCalendar(from, to, withDone){
     .cl{font-weight:400;font-style:italic;color:#8a3a33;margin-left:4pt;font-size:.95em}
     .v{margin-bottom:2.5pt;padding-left:4pt;border-left:2pt solid ${c}}
     .v b{color:${mixHex(c,"#000000",.25)}}
-    .v .sc{color:#555;font-size:.92em}`;
+    .v .sc{color:#555;font-weight:600;letter-spacing:.02em}`;
   // shrink the text on any month that would spill over its page
   const script = `document.querySelectorAll('.grid').forEach(function(g){
     var fs=9; function over(){return g.scrollHeight>g.clientHeight+1;}
     while(over()&&fs>5){fs-=.25;g.style.setProperty('--fs',fs+'pt');}
-    if(over()){g.querySelectorAll('.v .sc').forEach(function(e){e.style.display='inline';e.textContent=' · '+e.textContent;});}
   });`;
   printDoc("Observation schedule — calendar", pages.join(""), true, {page:"landscape", css, script, noFoot:true});
 }
@@ -5018,9 +5125,9 @@ function exportCSV(what){
         hoursRequired(s.id), hoursDone(s.id), hoursRemaining(s.id), attendanceRate(s.id)??"", obsDone(s.id),
         s.parentName,s.parentEmail,s.parentPhone,s.schoolNurse||"",s.notes]; });
   } else if(what === "schools"){
-    head = ["School","Level","Group","Address","Contact","Contact email","Phone","Interns' distance (mi)","Interns' travel (min)",
+    head = ["School","Short name","Level","Group","Address","Contact","Contact email","Phone","Interns' distance (mi)","Interns' travel (min)",
       "Placements offered","Teachers","Filled","Open seats","Active","Notes"];
-    rows = schools().map(s => [s.name,s.level,grpName(schGroupId(s.id)),s.address,s.contactName,s.contactEmail,s.phone,s.distanceMiles,
+    rows = schools().map(s => [s.name,schShort(s.id),s.level,grpName(schGroupId(s.id)),s.address,s.contactName,s.contactEmail,s.phone,s.distanceMiles,
       s.driveMinutes,s.capacity,teachers().filter(t=>t.schoolId===s.id).length,schoolFilled(s.id),
       schoolCapacity(s.id),s.active?"yes":"no",s.notes].concat(startPoints().map(x => (s.myDrive||{})[x.id] ?? "")));
     head = head.concat(startPoints().map(x => "Your drive from "+x.name+" (min)"));
